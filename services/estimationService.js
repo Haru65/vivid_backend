@@ -1045,6 +1045,16 @@ async function requestSalesRevision(id, data, user) {
      WHERE id = $2`,
     [notes, id],
   );
+  await pool.query(
+    `UPDATE leads
+     SET lead_status = CASE
+           WHEN lead_status IN ('Proposal Accepted', 'Lost', 'Dropped') THEN lead_status
+           ELSE 'Negotiation'
+         END,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1`,
+    [request.lead_id],
+  );
   await logLeadActivity(request.lead_id, {
     activity_type: 'system',
     content: `Sales requested quotation revision: ${notes}`,

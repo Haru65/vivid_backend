@@ -157,6 +157,7 @@ test('sales forwards revision notes while estimation creates the revision quotat
 
   assert.match(salesRevisionFlow, /status = 'revision_requested_by_sales'/);
   assert.match(salesRevisionFlow, /revision_notes = \$1/);
+  assert.match(salesRevisionFlow, /UPDATE leads[\s\S]*ELSE 'Negotiation'/);
   assert.doesNotMatch(salesRevisionFlow, /createQuotationRevision\(/);
   assert.match(reviewFlow, /status = 'revision_requested'/);
   assert.match(reviewFlow, /assigned_engineer_id = \$2/);
@@ -173,6 +174,7 @@ test('quotation revisions update the existing quotation and preserve its number'
   );
 
   assert.match(revisionFlow, /UPDATE quotations/);
+  assert.match(revisionFlow, /UPDATE leads[\s\S]*ELSE 'Negotiation'/);
   assert.match(revisionFlow, /revision_number = \$1/);
   assert.match(revisionFlow, /WHERE id = \$5/);
   assert.doesNotMatch(revisionFlow, /INSERT INTO quotations/);

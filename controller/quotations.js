@@ -575,6 +575,16 @@ async function createQuotationRevision(id, data, user) {
       [revisionNumber, reason, negotiationNotes, user?.id || null, quotation.id],
     );
     revisionId = updated.rows[0].id;
+    await client.query(
+      `UPDATE leads
+       SET lead_status = CASE
+             WHEN lead_status IN ('Proposal Accepted', 'Lost', 'Dropped') THEN lead_status
+             ELSE 'Negotiation'
+           END,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [quotation.lead_id],
+    );
     await logLeadActivity(quotation.lead_id, {
       activity_type: 'system',
       content: `Quotation ${quotation.quotation_number} updated to R${revisionNumber}: ${reason}`,
