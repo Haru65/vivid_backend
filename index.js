@@ -14,6 +14,7 @@ const projectRouter = require('./routes/projects');
 const settingsRouter = require('./routes/settings');
 const authRouter = require('./routes/auth');
 const profileRouter = require('./routes/profileRoute');
+const { createHealthRouter } = require('./routes/health');
 const { createSchemas } = require('./config/db_schema');
 const { authenticateToken, validateAuthConfiguration } = require('./middleware/auth');
 const { sendFridayTaskPlanningReminders, sendMondayTaskReviewReminders } = require('./services/taskReminderService');
@@ -66,6 +67,7 @@ app.use((req, res, next) => {
 // Middleware to parse JSON requests
 app.use(express.json({ limit: '1mb' }));
 
+app.use('/health', createHealthRouter());
 app.use('/auth', authRouter);
 app.use(authenticateToken);
 
