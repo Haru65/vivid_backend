@@ -1,4 +1,5 @@
 const pool = require('../config/db_connection');
+const ExcelJS = require('exceljs');
 const { notifyRole, notifyUserId } = require('../services/notificationService');
 
 const TASK_COLUMNS = `
@@ -168,6 +169,92 @@ async function retrieveTasks(user) {
 async function retrieveTask(id) {
   const result = await pool.query(`SELECT ${TASK_COLUMNS} FROM visit_tasks WHERE id = $1`, [id]);
   return result.rows[0] || null;
+}
+
+function exportDateParts(value, allDay = false) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return { date: '', day: '', time: allDay ? 'All day' : '' };
+  return {
+    date: new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric' }).format(date).replaceAll('/', '-'),
+    day: new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'long' }).format(date),
+    time: allDay ? 'All day' : new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' }).format(date),
+  };
+}
+
+async function exportTaskDetails(taskIds, user) {
+  const accessibleTasks = await retrieveTasks(user);
+  const requestedIds = new Set((Array.isArray(taskIds) ? taskIds : [])
+    .map((id) => Number(id))
+    .filter((id) => Number.isSafeInteger(id) && id > 0)
+    .map(String));
+  const tasks = requestedIds.size
+    ? accessibleTasks.filter((task) => requestedIds.has(String(task.id)))
+    : accessibleTasks;
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Vivid CRM';
+  workbook.created = new Date();
+  const worksheet = workbook.addWorksheet('Tasks', {
+    views: [{ state: 'frozen', ySplit: 1 }],
+    pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+  worksheet.columns = [
+    { header: 'Visit Order', key: 'sort_order', width: 12 },
+    { header: 'Date', key: 'date', width: 14 },
+    { header: 'Day', key: 'day', width: 13 },
+    { header: 'Time', key: 'time', width: 13 },
+    { header: 'Sales Engineer', key: 'engineer', width: 24 },
+    { header: 'Client Name', key: 'client', width: 24 },
+    { header: 'Company', key: 'company', width: 28 },
+    { header: 'Contact Number', key: 'contact', width: 17 },
+    { header: 'Location', key: 'location', width: 28 },
+    { header: 'Reason for Visit', key: 'reason', width: 36 },
+    { header: 'Priority', key: 'priority', width: 12 },
+    { header: 'Status', key: 'status', width: 15 },
+    { header: 'Review', key: 'review', width: 36 },
+    { header: 'Remark', key: 'remark', width: 36 },
+    { header: 'Next Activity', key: 'next_activity', width: 36 },
+    { header: 'Completed On', key: 'completed_at', width: 20 },
+    { header: 'Completion GPS', key: 'gps', width: 24 },
+  ];
+  const statusLabels = { todo: 'To do', in_progress: 'In progress', completed: 'Completed', cancelled: 'Cancelled' };
+  tasks.forEach((task) => {
+    const schedule = exportDateParts(task.meeting_at, task.all_day);
+    worksheet.addRow({
+      sort_order: Number(task.sort_order || 0),
+      ...schedule,
+      engineer: task.assigned_to_name || task.created_by_name || 'Unassigned',
+      client: task.client_name || '',
+      company: task.company_name || '',
+      contact: task.contact_number || '',
+      location: task.location || '',
+      reason: task.reason_for_visit || '',
+      priority: String(task.priority || 'normal').replace(/^./, (letter) => letter.toUpperCase()),
+      status: statusLabels[task.status] || task.status || '',
+      review: task.review || '',
+      remark: task.remark || '',
+      next_activity: task.next_activity || '',
+      completed_at: task.completed_at ? `${exportDateParts(task.completed_at).date} ${exportDateParts(task.completed_at).time}` : '',
+      gps: task.completion_latitude !== null && task.completion_latitude !== undefined && task.completion_longitude !== null && task.completion_longitude !== undefined
+        ? `${task.completion_latitude}, ${task.completion_longitude}`
+        : '',
+    });
+  });
+  const header = worksheet.getRow(1);
+  header.height = 30;
+  header.eachCell((cell) => {
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF16385C' } };
+    cell.alignment = { vertical: 'middle', wrapText: true };
+  });
+  worksheet.eachRow((row, rowNumber) => {
+    if (rowNumber === 1) return;
+    row.alignment = { vertical: 'top', wrapText: true };
+    if (rowNumber % 2 === 0) row.eachCell((cell) => { cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF5F8FC' } }; });
+  });
+  worksheet.autoFilter = { from: 'A1', to: 'Q1' };
+  const bytes = await workbook.xlsx.writeBuffer();
+  const fileDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  return { buffer: Buffer.from(bytes), filename: `Vivid-Tasks-${fileDate}.xlsx` };
 }
 
 async function createTask(data, user) {
@@ -348,4 +435,4 @@ async function deleteTask(id, user) {
   return result.rows[0] || null;
 }
 
-module.exports = { retrieveTasks, createTask, updateTask, updateTaskStatus, updateTaskReview, rescheduleTask, completeTask, deleteTask };
+module.exports = { retrieveTasks, exportTaskDetails, createTask, updateTask, updateTaskStatus, updateTaskReview, rescheduleTask, completeTask, deleteTask };

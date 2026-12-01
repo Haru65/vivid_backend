@@ -1,6 +1,6 @@
 const express = require('express');
 const { optionalUser, requireRoles } = require('../middleware/auth');
-const { retrieveTasks, createTask, updateTask, updateTaskStatus, updateTaskReview, rescheduleTask, completeTask, deleteTask } = require('../controller/tasks');
+const { retrieveTasks, exportTaskDetails, createTask, updateTask, updateTaskStatus, updateTaskReview, rescheduleTask, completeTask, deleteTask } = require('../controller/tasks');
 
 const router = express.Router();
 router.use(requireRoles('admin', 'sales_head', 'sales_engineer', 'salesperson', 'presales'));
@@ -15,6 +15,17 @@ router.get('/', async (req, res) => {
     res.json(await retrieveTasks(optionalUser(req)));
   } catch (error) {
     handleError(res, 'Unable to retrieve tasks', error);
+  }
+});
+
+router.post('/export', async (req, res) => {
+  try {
+    const exported = await exportTaskDetails(req.body?.task_ids, optionalUser(req));
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+    res.send(exported.buffer);
+  } catch (error) {
+    handleError(res, 'Unable to export task details', error);
   }
 });
 
