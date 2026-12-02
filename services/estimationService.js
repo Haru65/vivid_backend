@@ -18,12 +18,12 @@ const fs = require('fs');
 const path = require('path');
 
 const HEAD_ROLES = new Set(['admin', 'sales_head', 'estimation_head']);
-const SALES_ROLES = new Set(['admin', 'sales_head', 'sales_engineer', 'salesperson', 'presales']);
-const ESTIMATION_ROLES = new Set(['admin', 'estimation_head', 'estimation_manager', 'estimation_engineer', 'presales']);
-const ESTIMATION_CONTRIBUTOR_ROLES = new Set(['estimation_manager', 'estimation_engineer', 'presales']);
+const SALES_ROLES = new Set(['admin', 'sales_head', 'sales_engineer', 'salesperson']);
+const ESTIMATION_ROLES = new Set(['admin', 'estimation_head', 'estimation_manager', 'estimation_engineer']);
+const ESTIMATION_CONTRIBUTOR_ROLES = new Set(['estimation_manager', 'estimation_engineer']);
 const ASSIGNED_ESTIMATION_ROLES = new Set(['estimation_manager', 'estimation_engineer']);
 const INDIVIDUAL_SALES_ROLES = new Set(['sales_engineer', 'salesperson']);
-const ESTIMATION_WORKFLOW_ROLES = new Set(['admin', 'sales_head', 'sales_engineer', 'salesperson', 'presales', 'estimation_head', 'estimation_manager', 'estimation_engineer']);
+const ESTIMATION_WORKFLOW_ROLES = new Set(['admin', 'sales_head', 'sales_engineer', 'salesperson', 'estimation_head', 'estimation_manager', 'estimation_engineer']);
 let uploadedQuotationBackfillComplete = false;
 
 function appError(message, statusCode = 400) {
@@ -172,7 +172,6 @@ function requestQuery(where = '', order = `ORDER BY CASE l.sales_approval_status
 
 function canViewRequest(user, request) {
   if (['admin', 'estimation_head', 'estimation_manager', 'sales_head'].includes(user?.role)) return true;
-  if (user?.role === 'presales') return request.status !== 'revision_requested_by_sales';
   const assignedEstimator = ESTIMATION_CONTRIBUTOR_ROLES.has(user?.role)
     && String(request.assigned_engineer_id || '') === String(user.id || '');
   const ownsSalesRequest = INDIVIDUAL_SALES_ROLES.has(user?.role)
@@ -230,8 +229,6 @@ async function listEstimationRequests(user) {
   let result;
   if (['admin', 'sales_head', 'estimation_head', 'estimation_manager'].includes(user?.role)) {
     result = await pool.query(requestQuery());
-  } else if (user?.role === 'presales') {
-    result = await pool.query(requestQuery("WHERE er.status <> 'revision_requested_by_sales'"));
   } else if (ASSIGNED_ESTIMATION_ROLES.has(user?.role)) {
     result = await pool.query(requestQuery("WHERE er.assigned_engineer_id = $1 AND er.status <> 'revision_requested_by_sales'"), [user.id]);
   } else {
@@ -258,7 +255,7 @@ async function reorderTeamPriorities(data, user) {
     [engineerId],
   );
   const engineer = engineerResult.rows[0];
-  const validRoles = team === 'estimation' ? ['estimation_manager', 'estimation_engineer', 'presales'] : ['sales_engineer', 'salesperson', 'presales'];
+  const validRoles = team === 'estimation' ? ['estimation_manager', 'estimation_engineer'] : ['sales_engineer', 'salesperson', 'presales'];
   if (!engineer || !validRoles.includes(engineer.role)) throw appError('The selected engineer is not available for this team.');
   const engineerName = [engineer.first_name, engineer.last_name].filter(Boolean).join(' ').trim().toLowerCase();
   const requests = await pool.query(
@@ -467,10 +464,10 @@ async function assignRequest(id, data, user) {
     }
     const engineer = await client.query(
       `SELECT id, first_name, last_name FROM users
-       WHERE id = $1 AND is_active = TRUE AND role IN ('estimation_manager', 'estimation_engineer', 'presales')`,
+       WHERE id = $1 AND is_active = TRUE AND role IN ('estimation_manager', 'estimation_engineer')`,
       [engineerId],
     );
-    if (!engineer.rows[0]) throw appError('Select an active estimation manager, estimation engineer, or presales user.', 404);
+    if (!engineer.rows[0]) throw appError('Select an active estimation manager or estimation engineer.', 404);
     engineerName = [engineer.rows[0].first_name, engineer.rows[0].last_name].filter(Boolean).join(' ');
     const updated = await client.query(
       `UPDATE estimation_requests
@@ -1093,10 +1090,10 @@ async function reviewSalesRevision(id, data, user) {
       if (!Number.isInteger(engineerId) || engineerId <= 0) throw appError('Select an estimation engineer for this revision.');
       const engineer = await client.query(
         `SELECT id, first_name, last_name FROM users
-         WHERE id = $1 AND is_active = TRUE AND role IN ('estimation_manager', 'estimation_engineer', 'presales')`,
+         WHERE id = $1 AND is_active = TRUE AND role IN ('estimation_manager', 'estimation_engineer')`,
         [engineerId],
       );
-      if (!engineer.rows[0]) throw appError('Select an active estimation manager, estimation engineer, or presales user.', 404);
+      if (!engineer.rows[0]) throw appError('Select an active estimation manager or estimation engineer.', 404);
       engineerName = [engineer.rows[0].first_name, engineer.rows[0].last_name].filter(Boolean).join(' ');
       await client.query(
         `UPDATE estimation_requests

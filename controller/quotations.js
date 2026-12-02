@@ -4,7 +4,7 @@ const { generateQuotationPdf } = require('../services/quotationGeneration');
 const { getMasterSettings } = require('./settings');
 
 const GLOBAL_VIEW_ROLES = new Set(['admin', 'sales_head', 'estimation_head', 'estimation_manager', 'presales']);
-const PREPARATION_ROLES = new Set(['admin', 'estimation_head', 'estimation_manager', 'estimation_engineer', 'presales']);
+const PREPARATION_ROLES = new Set(['admin', 'estimation_head', 'estimation_manager', 'estimation_engineer']);
 const SALES_ROLES = new Set(['admin', 'sales_head', 'sales_engineer', 'salesperson', 'presales']);
 const GENERATED_QUOTATION_EDITOR_ENABLED = false;
 
@@ -59,8 +59,8 @@ function canViewQuotation(quotation, user) {
 
 function canManageQuotation(quotation, user) {
   const role = roleOf(user);
-  if (['admin', 'estimation_head', 'presales'].includes(role)) return true;
-  return ['estimation_manager', 'estimation_engineer', 'presales'].includes(role)
+  if (['admin', 'estimation_head'].includes(role)) return true;
+  return ['estimation_manager', 'estimation_engineer'].includes(role)
     && (sameId(quotation.prepared_by_user_id, user?.id) || sameId(quotation.assigned_engineer_id, user?.id));
 }
 

@@ -30,8 +30,8 @@ const {
 const { optionalUser, requireRoles } = require('../middleware/auth');
 
 const router = express.Router();
-router.use(requireRoles('admin', 'sales_head', 'sales_engineer', 'salesperson', 'presales', 'estimation_head', 'estimation_manager', 'estimation_engineer'));
-const salesQuotationWriteAccess = requireRoles('admin', 'sales_head', 'sales_engineer', 'salesperson', 'presales');
+router.use(requireRoles('admin', 'sales_head', 'sales_engineer', 'salesperson', 'estimation_head', 'estimation_manager', 'estimation_engineer'));
+const salesQuotationWriteAccess = requireRoles('admin', 'sales_head', 'sales_engineer', 'salesperson');
 
 
 function currentUser(req) {

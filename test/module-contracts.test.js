@@ -74,16 +74,17 @@ test('password hashing accepts valid passwords and rejects invalid credentials',
   assert.throws(() => hashPassword('short'), /at least 8 characters/);
 });
 
-test('presales is a supported hybrid sales and estimation role', () => {
+test('presales is a supported sales-only role', () => {
   const estimationSource = fs.readFileSync(path.join(__dirname, '../services/estimationService.js'), 'utf8');
   const quotationSource = fs.readFileSync(path.join(__dirname, '../controller/quotations.js'), 'utf8');
+  const schemaSource = fs.readFileSync(path.join(__dirname, '../config/db_schema.js'), 'utf8');
 
   assert.equal(USER_ROLES.has('presales'), true);
-  assert.match(estimationSource, /SALES_ROLES[^\n]*'presales'/);
-  assert.match(estimationSource, /ESTIMATION_ROLES[^\n]*'presales'/);
-  assert.match(estimationSource, /ESTIMATION_CONTRIBUTOR_ROLES[^\n]*'presales'/);
-  assert.match(quotationSource, /PREPARATION_ROLES[^\n]*'presales'/);
+  assert.doesNotMatch(estimationSource, /ESTIMATION_ROLES[^\n]*'presales'/);
+  assert.doesNotMatch(estimationSource, /ESTIMATION_CONTRIBUTOR_ROLES[^\n]*'presales'/);
+  assert.doesNotMatch(quotationSource, /PREPARATION_ROLES[^\n]*'presales'/);
   assert.match(quotationSource, /SALES_ROLES[^\n]*'presales'/);
+  assert.match(schemaSource, /prepared_by_user_id IN \(SELECT id FROM users WHERE role = 'presales'\)/);
 });
 
 test('Estimation Manager has all-enquiry visibility and allotment without Head approval', () => {
@@ -94,7 +95,7 @@ test('Estimation Manager has all-enquiry visibility and allotment without Head a
   assert.equal(USER_ROLES.has('estimation_manager'), true);
   assert.deepEqual(managerWidgets, ['engineer_performance']);
   assert.match(estimationSource, /\['admin', 'estimation_head', 'estimation_manager', 'sales_head'\]\.includes\(user\?\.role\)/);
-  assert.match(estimationSource, /user\?\.role === 'presales'.+revision_requested_by_sales/);
+  assert.doesNotMatch(estimationSource, /user\?\.role === 'presales'.+revision_requested_by_sales/);
   assert.match(estimationSource, /requireEstimationAllocator\(user\)/);
   assert.match(estimationSource, /\['admin', 'estimation_head', 'estimation_manager'\]\.includes\(user\?\.role\)/);
   assert.match(estimationSource, /function isEstimationHead\(user\) \{\s+return \['admin', 'estimation_head'\]\.includes\(user\?\.role\);\s+\}/);

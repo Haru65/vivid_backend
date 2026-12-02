@@ -48,7 +48,7 @@ async function authorizeTeamTrail(query, user, actorId, leadId, db) {
   }
   const team = query.team || (SALES_TEAM_ROLES.includes(member.role) || member.role === 'sales_head' ? 'sales' : 'estimation');
   const teamRoles = team === 'sales' ? [...SALES_TEAM_ROLES, 'sales_head']
-    : team === 'estimation' ? ['estimation_head', 'estimation_manager', 'estimation_engineer', 'presales'] : [];
+    : team === 'estimation' ? ['estimation_head', 'estimation_manager', 'estimation_engineer'] : [];
   if (!teamRoles.includes(member.role)) throw activityError('This member does not belong to the selected team.');
   if (!leadId) return;
 
