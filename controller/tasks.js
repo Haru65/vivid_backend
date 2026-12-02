@@ -151,17 +151,31 @@ function canManageTaskSchedule(task, user) {
 }
 
 async function retrieveTasks(user) {
-  const canViewAll = TASK_MANAGER_ROLES.has(roleOf(user));
+  const role = roleOf(user);
   const result = await pool.query(
     `SELECT ${TASK_COLUMNS}
-     FROM visit_tasks
-     WHERE ($1::boolean = TRUE OR COALESCE(assigned_to_user_id, created_by_user_id) = $2)
+     FROM (
+       SELECT task.*
+       FROM visit_tasks task
+       LEFT JOIN users assigned_user ON assigned_user.id = task.assigned_to_user_id
+       LEFT JOIN users creator_user ON creator_user.id = task.created_by_user_id
+       WHERE $1 = 'admin'
+          OR ($1 = 'sales_head' AND (
+            assigned_user.role IN ('sales_head', 'presales', 'sales_engineer', 'salesperson')
+            OR creator_user.role IN ('sales_head', 'presales', 'sales_engineer', 'salesperson')
+          ))
+          OR ($1 = 'presales' AND (
+            assigned_user.role IN ('sales_engineer', 'salesperson')
+            OR creator_user.role IN ('sales_engineer', 'salesperson')
+          ))
+          OR (COALESCE(task.assigned_to_user_id, task.created_by_user_id) = $2)
+     ) accessible_tasks
      ORDER BY
        CASE status WHEN 'todo' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'completed' THEN 3 ELSE 4 END,
        sort_order ASC,
        meeting_at ASC,
        id ASC`,
-    [canViewAll, user.id],
+    [role, user.id],
   );
   return result.rows;
 }

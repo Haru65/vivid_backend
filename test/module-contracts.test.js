@@ -40,7 +40,9 @@ test('visit tasks expose persistent CRUD operations and an authenticated route',
   assert.match(controllerSource, /Meeting date and time must be in the future/);
   assert.match(controllerSource, /FROM customers/);
   assert.match(controllerSource, /updateTaskReview/);
-  assert.match(controllerSource, /COALESCE\(assigned_to_user_id, created_by_user_id\) = \$2/);
+  assert.match(controllerSource, /COALESCE\(task\.assigned_to_user_id, task\.created_by_user_id\) = \$2/);
+  assert.match(controllerSource, /\$1 = 'sales_head'/);
+  assert.match(controllerSource, /\$1 = 'presales'/);
   assert.match(controllerSource, /canonicalAssignee/);
   assert.match(controllerSource, /New visit task assigned/);
   assert.match(controllerSource, /sort_order/);
