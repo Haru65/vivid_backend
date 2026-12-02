@@ -161,8 +161,8 @@ async function retrieveTasks(user) {
        LEFT JOIN users creator_user ON creator_user.id = task.created_by_user_id
        WHERE $1 = 'admin'
           OR ($1 = 'sales_head' AND (
-            assigned_user.role IN ('sales_head', 'presales', 'sales_engineer', 'salesperson')
-            OR creator_user.role IN ('sales_head', 'presales', 'sales_engineer', 'salesperson')
+            assigned_user.role IN ('admin', 'sales_head', 'presales', 'sales_engineer', 'salesperson')
+            OR creator_user.role IN ('admin', 'sales_head', 'presales', 'sales_engineer', 'salesperson')
           ))
           OR ($1 = 'presales' AND (
             assigned_user.role IN ('sales_engineer', 'salesperson')
