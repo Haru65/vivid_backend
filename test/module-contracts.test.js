@@ -78,6 +78,7 @@ test('password hashing accepts valid passwords and rejects invalid credentials',
 
 test('presales is a supported sales-only role', () => {
   const estimationSource = fs.readFileSync(path.join(__dirname, '../services/estimationService.js'), 'utf8');
+  const estimationRouteSource = fs.readFileSync(path.join(__dirname, '../routes/estimation.js'), 'utf8');
   const quotationSource = fs.readFileSync(path.join(__dirname, '../controller/quotations.js'), 'utf8');
   const schemaSource = fs.readFileSync(path.join(__dirname, '../config/db_schema.js'), 'utf8');
 
@@ -86,6 +87,9 @@ test('presales is a supported sales-only role', () => {
   assert.doesNotMatch(estimationSource, /ESTIMATION_CONTRIBUTOR_ROLES[^\n]*'presales'/);
   assert.doesNotMatch(quotationSource, /PREPARATION_ROLES[^\n]*'presales'/);
   assert.match(quotationSource, /SALES_ROLES[^\n]*'presales'/);
+  assert.match(estimationSource, /SALES_ROLES[^\n]*'presales'/);
+  assert.match(estimationSource, /user\?\.role === 'presales'\) return true/);
+  assert.match(estimationRouteSource, /requireRoles\('admin', 'sales_head', 'sales_engineer', 'salesperson', 'presales'/);
   assert.match(schemaSource, /prepared_by_user_id IN \(SELECT id FROM users WHERE role = 'presales'\)/);
 });
 

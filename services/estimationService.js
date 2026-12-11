@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 
 const HEAD_ROLES = new Set(['admin', 'sales_head', 'estimation_head']);
-const SALES_ROLES = new Set(['admin', 'sales_head', 'sales_engineer', 'salesperson']);
+const SALES_ROLES = new Set(['admin', 'sales_head', 'sales_engineer', 'salesperson', 'presales']);
 const ESTIMATION_ROLES = new Set(['admin', 'estimation_head', 'estimation_manager', 'estimation_engineer']);
 const ESTIMATION_CONTRIBUTOR_ROLES = new Set(['estimation_manager', 'estimation_engineer']);
 const ASSIGNED_ESTIMATION_ROLES = new Set(['estimation_manager', 'estimation_engineer']);
@@ -171,7 +171,7 @@ function requestQuery(where = '', order = `ORDER BY CASE l.sales_approval_status
 }
 
 function canViewRequest(user, request) {
-  if (['admin', 'estimation_head', 'estimation_manager', 'sales_head'].includes(user?.role)) return true;
+  if (['admin', 'estimation_head', 'estimation_manager', 'sales_head'].includes(user?.role) || user?.role === 'presales') return true;
   const assignedEstimator = ESTIMATION_CONTRIBUTOR_ROLES.has(user?.role)
     && String(request.assigned_engineer_id || '') === String(user.id || '');
   const ownsSalesRequest = INDIVIDUAL_SALES_ROLES.has(user?.role)
@@ -227,7 +227,7 @@ async function getRequest(id, user, client = pool) {
 async function listEstimationRequests(user) {
   await backfillUploadedQuotationNumbers();
   let result;
-  if (['admin', 'sales_head', 'estimation_head', 'estimation_manager'].includes(user?.role)) {
+  if (['admin', 'sales_head', 'estimation_head', 'estimation_manager'].includes(user?.role) || user?.role === 'presales') {
     result = await pool.query(requestQuery());
   } else if (ASSIGNED_ESTIMATION_ROLES.has(user?.role)) {
     result = await pool.query(requestQuery("WHERE er.assigned_engineer_id = $1 AND er.status <> 'revision_requested_by_sales'"), [user.id]);
