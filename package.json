@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "db:cleanup-customers": "node scripts/cleanup-duplicate-customers.js",
+    "db:export-customers": "node scripts/export-customers-to-excel.js",
     "db:reset-import": "node scripts/reset-and-import-customers.js",
     "db:replace-customers": "node scripts/replace-customers-from-excel.js",
     "test": "node --test test/*.test.js",
