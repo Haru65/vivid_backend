@@ -1,3 +1,4 @@
+const access = require('../services/accessControlService');
 const pool = require('../config/db_connection');
 const { getMasterSettings } = require('./settings');
 const { notifyLeadClassificationChange, notifyUserId } = require('../services/notificationService');
@@ -204,38 +205,12 @@ function isIndividualSales(user) {
 
 function canAccessLead(lead, user) {
   if (!isIndividualSales(user)) return true;
-  return String(lead?.sales_owner_id || '') === String(user?.id || '')
-    || (!lead?.sales_owner_id && String(lead?.assigned_to || '').trim() === actorName(user));
+  return String(lead?.sales_owner_id || lead?.resolved_owner_id || '') === String(user?.id || '');
 }
 
 async function resolveSalesOwner(data, user, db = pool) {
-  if (['salesperson', 'sales_engineer'].includes(roleOf(user))) {
-    if ((data.sales_owner_id && String(data.sales_owner_id) !== String(user.id))
-      || (data.assigned_to && String(data.assigned_to).trim() !== actorName(user))) {
-      throw Object.assign(new Error('Only Admin, Sales Head, and Presales can assign a lead to another salesperson.'), { statusCode: 403 });
-    }
-    return { id: Number(user.id), name: actorName(user) };
-  }
-  if (!['admin', 'sales_head', 'presales'].includes(roleOf(user))) {
-    throw Object.assign(new Error('Only Admin, Sales Head, or Presales can assign leads.'), { statusCode: 403 });
-  }
-  const ownerId = Number(data.sales_owner_id);
-  if (!Number.isInteger(ownerId) || ownerId <= 0) throw validationError('Select a sales person to assign this lead.');
-  const result = await db.query(
-    `SELECT id, first_name, last_name
-     FROM users
-     WHERE id = $1
-       AND is_active = TRUE
-       AND role IN ('salesperson', 'sales_engineer', 'presales', 'sales_head')`,
-    [ownerId],
-  );
-  if (!result.rows[0]) throw validationError('Select an active salesperson, sales engineer, presales user, or Sales Head.');
-  return {
-    id: Number(result.rows[0].id),
-    name: [result.rows[0].first_name, result.rows[0].last_name].filter(Boolean).join(' '),
-  };
+  return access.target(user, 'leads.assign', data.sales_owner_id, db);
 }
-
 
 function text(value, field, maxLength, required = false) {
   if (value === undefined || value === null) {
@@ -349,10 +324,12 @@ function canReceiveLeadFollowup(lead, assignee) {
     || String(lead?.assigned_to || '').trim() === actorName(assignee);
 }
 
-async function leadForAccess(leadId, user) {
-  const result = await pool.query(
-    `SELECT id, company_name, assigned_to, NULLIF(to_jsonb(leads)->>'sales_owner_id', '')::BIGINT AS sales_owner_id FROM leads WHERE id = $1`,
-    [leadId],
+async function leadForAccess(leadId, user, write = true, db = pool) {
+  const result = await db.query(
+    `SELECT id, company_name, assigned_to, sales_owner_id, ${access.leadOwner('leads')} AS resolved_owner_id
+     FROM leads WHERE id = $1 AND $2::bigint IS NOT NULL
+       AND ${access.leadFilter(user, 'leads', '$2')} ${db === pool ? '' : 'FOR UPDATE'}`,
+    [leadId, user.id],
   );
   const lead = result.rows[0];
   if (!lead) {
@@ -360,7 +337,7 @@ async function leadForAccess(leadId, user) {
     error.statusCode = 404;
     throw error;
   }
-  if (!canAccessLead(lead, user)) {
+  if (write && !canAccessLead(lead, user)) {
     const error = new Error('You can access only leads assigned to you.');
     error.statusCode = 403;
     throw error;
@@ -388,7 +365,8 @@ async function logLeadActivity(leadId, activityData, user, db = pool) {
   }
 }
 
-async function retrieveLead(id) {
+async function retrieveLead(id, user) {
+  if (!user) throw access.denied();
   const result = await pool.query(`
     SELECT ${LEAD_TABLE_COLUMNS},
       COALESCE((
@@ -411,8 +389,8 @@ async function retrieveLead(id) {
         WHERE f.lead_id = l.id
       ), '[]'::json) AS followups
     FROM leads l
-    WHERE l.id = $1
-  `, [id]);
+    WHERE l.id = $1 AND $2::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', '$2')}
+  `, [id, user.id]);
   return result.rows[0] || null;
 }
 
@@ -564,9 +542,8 @@ async function ensureLeadStatusAllowed(lead, nextStatus) {
 }
 
 async function retrieveLeads(user) {
-  const individual = isIndividualSales(user);
-  const params = individual ? [user?.id || null, actorName(user)] : [];
-  const where = individual ? `WHERE NULLIF(to_jsonb(l)->>'sales_owner_id', '')::BIGINT = $1 OR (NULLIF(to_jsonb(l)->>'sales_owner_id', '') IS NULL AND l.assigned_to = $2)` : '';
+  const params = [user.id];
+  const where = `WHERE $1::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', '$1')}`;
   const result = await pool.query(`
     SELECT ${LEAD_TABLE_COLUMNS},
       COALESCE((
@@ -596,24 +573,7 @@ async function retrieveLeads(user) {
 }
 
 async function retrieveLeadActivities(leadId, user) {
-  if (isIndividualSales(user)) {
-    const leadResult = await pool.query(
-      `SELECT assigned_to, NULLIF(to_jsonb(leads)->>'sales_owner_id', '')::BIGINT AS sales_owner_id FROM leads WHERE id = $1`,
-      [leadId],
-    );
-    const lead = leadResult.rows[0];
-    if (!lead) {
-      const error = new Error('Lead not found.');
-      error.statusCode = 404;
-      throw error;
-    }
-    if (!canAccessLead(lead, user)) {
-      const error = new Error('Salespersons can only view activity for their assigned leads.');
-      error.statusCode = 403;
-      throw error;
-    }
-  }
-
+  await leadForAccess(leadId, user, false);
   const result = await pool.query(
     `SELECT ${activityColumns()}
      FROM lead_activities a
@@ -627,27 +587,12 @@ async function retrieveLeadActivities(leadId, user) {
 async function createLeadActivity(leadId, activityData, user) {
   normalizeActivity(activityData);
 
-  const leadResult = await pool.query(
-    `SELECT id, assigned_to, NULLIF(to_jsonb(leads)->>'sales_owner_id', '')::BIGINT AS sales_owner_id FROM leads WHERE id = $1`,
-    [leadId],
-  );
-  const lead = leadResult.rows[0];
-  if (!lead) {
-    const error = new Error('Lead not found.');
-    error.statusCode = 404;
-    throw error;
-  }
-  if (!canAccessLead(lead, user)) {
-    const error = new Error('Salespersons can only add activity to their assigned leads.');
-    error.statusCode = 403;
-    throw error;
-  }
-
+  const lead = await leadForAccess(leadId, user);
   return insertLeadActivity(lead.id, activityData, user);
 }
 
 async function retrieveLeadFollowups(leadId, user) {
-  await leadForAccess(leadId, user);
+  await leadForAccess(leadId, user, false);
   const result = await pool.query(
     `SELECT ${followupColumns()}
      FROM lead_followups f
@@ -905,8 +850,8 @@ async function createLead(leadData, user) {
   let owner;
   try {
     await client.query('BEGIN');
-    customer = await selectedCustomerForLead(client, leadData.customer_id);
     owner = await resolveSalesOwner(leadData, user, client);
+    customer = await selectedCustomerForLead(client, leadData.customer_id);
     const ownedLeadData = leadDataForCustomer({ ...leadData, enquiry_date: leadData.enquiry_date || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }), assigned_to: owner.name }, customer);
     await ensureLeadSourceAllowed(ownedLeadData.lead_source);
     await ensureLossReasonAllowed(ownedLeadData.lead_status, ownedLeadData.loss_reason);
@@ -986,7 +931,7 @@ async function createLead(leadData, user) {
     });
   }
 
-  return (await retrieveLead(lead.id)) || lead;
+  return (await retrieveLead(lead.id, user)) || { id: lead.id, out_of_scope: true };
 }
 
 async function leadChangesRequireApproval(db, leadId, user, options = {}) {
@@ -1013,11 +958,11 @@ async function updateLead(id, leadData, user, options = {}) {
   try {
     if (ownTransaction) await client.query('BEGIN');
     const previousResult = await client.query(
-      `SELECT ${LEAD_COLUMNS}
+      `SELECT ${LEAD_COLUMNS}, ${access.leadOwner('leads')} AS resolved_owner_id
        FROM leads
-       WHERE id = $1
+       WHERE id = $1 ${options.approvedChangeId ? '' : `AND $2::bigint IS NOT NULL AND ${access.leadFilter(user, 'leads', '$2')}`}
        FOR UPDATE`,
-      [id],
+      options.approvedChangeId ? [id] : [id, user.id],
     );
     previous = previousResult.rows[0];
     if (!previous) {
@@ -1026,15 +971,10 @@ async function updateLead(id, leadData, user, options = {}) {
     }
     if (!canAccessLead(previous, user)) throw Object.assign(new Error('You can update only leads assigned to you.'), { statusCode: 403 });
 
-    if (['admin', 'sales_head', 'presales'].includes(roleOf(user))) {
-      owner = await resolveSalesOwner({ ...leadData, sales_owner_id: leadData.sales_owner_id || previous.sales_owner_id }, user, client);
-    } else {
-      if ((leadData.sales_owner_id && String(leadData.sales_owner_id) !== String(previous.sales_owner_id || ''))
-        || (leadData.assigned_to !== undefined && String(leadData.assigned_to || '').trim() !== String(previous.assigned_to || '').trim())) {
-        throw Object.assign(new Error('Only Admin, Sales Head, and Presales can change the assigned salesperson.'), { statusCode: 403 });
-      }
-      owner = { id: previous.sales_owner_id || null, name: previous.assigned_to };
-    }
+    const changingOwner = leadData.sales_owner_id != null && String(leadData.sales_owner_id) !== String(previous.sales_owner_id || '');
+    owner = changingOwner
+      ? await resolveSalesOwner(leadData, user, client)
+      : { id: previous.sales_owner_id || null, name: previous.assigned_to };
     const customer = await selectedCustomerForLead(client, leadData.customer_id || previous.customer_id);
     const ownedLeadData = options.approvedChangeId
       ? { ...leadData, assigned_to: owner.name }
@@ -1108,6 +1048,7 @@ async function updateLead(id, leadData, user, options = {}) {
     if (!lead) throw new Error('Lead update failed.');
 
     if (changed(previous, lead, 'assigned_to') || String(previous.sales_owner_id || '') !== String(owner.id)) {
+      await access.audit(client, user, 'lead_assignment', id, previous.sales_owner_id, owner.id);
       await client.query(
         `UPDATE estimation_requests
          SET sales_owner_id = $1,
@@ -1176,7 +1117,7 @@ async function updateLead(id, leadData, user, options = {}) {
     }, activityDb);
   }
 
-  const savedLead = options.db ? lead : (await retrieveLead(lead.id)) || lead;
+  const savedLead = options.db ? lead : (await retrieveLead(lead.id, user)) || { id: lead.id, out_of_scope: true };
   return approvalRequest ? { ...approvalRequest, lead: savedLead } : savedLead;
 }
 
@@ -1187,7 +1128,7 @@ async function setLeadWorkflowState(id, data, user) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const result = await client.query(`SELECT * FROM leads WHERE id = $1 FOR UPDATE`, [id]);
+    const result = await client.query(`SELECT leads.*, ${access.leadOwner('leads')} AS resolved_owner_id FROM leads WHERE id = $1 AND $2::bigint IS NOT NULL AND ${access.leadFilter(user, 'leads', '$2')} FOR UPDATE`, [id, user.id]);
     const lead = result.rows[0];
     if (!lead) throw Object.assign(new Error('Lead not found.'), { statusCode: 404 });
     if (!canAccessLead(lead, user)) throw Object.assign(new Error('You can update only leads assigned to you.'), { statusCode: 403 });
@@ -1247,14 +1188,14 @@ async function setLeadWorkflowState(id, data, user) {
   } finally {
     client.release();
   }
-  return retrieveLead(id);
+  return retrieveLead(id, user);
 }
 
 async function deleteLead(id, user) {
-  await leadForAccess(id, user);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await leadForAccess(id, user, true, client);
     const dependencies = await client.query(
       `SELECT
          EXISTS (SELECT 1 FROM quotations WHERE lead_id = $1) AS has_quotations,
@@ -1325,10 +1266,10 @@ async function deleteLead(id, user) {
 
 async function acceptProposal(id, quotation, user) {
   const previousResult = await pool.query(
-    `SELECT ${LEAD_COLUMNS}
+    `SELECT ${LEAD_COLUMNS}, ${access.leadOwner('leads')} AS resolved_owner_id
      FROM leads
-     WHERE id = $1`,
-    [id],
+     WHERE id = $1 AND $2::bigint IS NOT NULL AND ${access.leadFilter(user, 'leads', '$2')}`,
+    [id, user.id],
   );
   const previous = previousResult.rows[0];
   if (!previous) return null;
@@ -1355,7 +1296,7 @@ async function acceptProposal(id, quotation, user) {
     content: `Proposal accepted${lead.quotation ? ` with quotation ${lead.quotation}` : ''}`,
   }, user);
 
-  return (await retrieveLead(lead.id)) || lead;
+  return (await retrieveLead(lead.id, user)) || { id: lead.id, out_of_scope: true };
 }
 
 module.exports = {

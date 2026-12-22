@@ -1,3 +1,4 @@
+const access = require('../services/accessControlService');
 const pool = require('../config/db_connection');
 const ExcelJS = require('exceljs');
 const { notifyRole, notifyUserId } = require('../services/notificationService');
@@ -36,7 +37,6 @@ const TASK_COLUMNS = `
 const TASK_STATUSES = new Set(['todo', 'in_progress', 'completed', 'cancelled']);
 const TASK_PRIORITIES = new Set(['low', 'normal', 'high', 'urgent']);
 const TASK_MANAGER_ROLES = new Set(['admin', 'sales_head', 'presales']);
-const TASK_ASSIGNEE_ROLES = new Set(['sales_engineer', 'salesperson', 'presales']);
 
 function httpError(message, statusCode = 400) {
   const error = new Error(message);
@@ -113,25 +113,7 @@ async function canonicalCustomer(id) {
 }
 
 async function canonicalAssignee(value, user) {
-  if (!TASK_MANAGER_ROLES.has(roleOf(user))) {
-    if (!TASK_ASSIGNEE_ROLES.has(roleOf(user))) throw httpError('Only a Sales Engineer can own a visit task.', 403);
-    return { id: Number(user.id), name: user.name };
-  }
-  const id = Number(value);
-  if (!Number.isSafeInteger(id) || id <= 0) throw httpError('Choose a Sales Engineer for this task.');
-  const result = await pool.query(
-    `SELECT id, first_name, last_name, role
-     FROM users
-     WHERE id = $1
-       AND is_active = TRUE
-       AND role IN ('sales_engineer', 'salesperson', 'presales')`,
-    [id],
-  );
-  if (!result.rows[0]) throw httpError('The selected Sales Engineer is not active or cannot receive tasks.');
-  return {
-    id: Number(result.rows[0].id),
-    name: [result.rows[0].first_name, result.rows[0].last_name].filter(Boolean).join(' '),
-  };
+  return access.target(user, 'tasks.assign', value, pool);
 }
 
 function isTaskOwner(task, user) {
@@ -151,37 +133,22 @@ function canManageTaskSchedule(task, user) {
 }
 
 async function retrieveTasks(user) {
-  const role = roleOf(user);
   const result = await pool.query(
     `SELECT ${TASK_COLUMNS}
-     FROM (
-       SELECT task.*
-       FROM visit_tasks task
-       LEFT JOIN users assigned_user ON assigned_user.id = task.assigned_to_user_id
-       LEFT JOIN users creator_user ON creator_user.id = task.created_by_user_id
-       WHERE $1 = 'admin'
-          OR ($1 = 'sales_head' AND (
-            assigned_user.role IN ('admin', 'sales_head', 'presales', 'sales_engineer', 'salesperson')
-            OR creator_user.role IN ('admin', 'sales_head', 'presales', 'sales_engineer', 'salesperson')
-          ))
-          OR ($1 = 'presales' AND (
-            assigned_user.role IN ('sales_engineer', 'salesperson')
-            OR creator_user.role IN ('sales_engineer', 'salesperson')
-          ))
-          OR (COALESCE(task.assigned_to_user_id, task.created_by_user_id) = $2)
-     ) accessible_tasks
+     FROM visit_tasks task
+     WHERE $1::bigint IS NOT NULL AND ${access.taskFilter(user, 'task', '$1')}
      ORDER BY
        CASE status WHEN 'todo' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'completed' THEN 3 ELSE 4 END,
        sort_order ASC,
        meeting_at ASC,
        id ASC`,
-    [role, user.id],
+    [user.id],
   );
   return result.rows;
 }
 
-async function retrieveTask(id) {
-  const result = await pool.query(`SELECT ${TASK_COLUMNS} FROM visit_tasks WHERE id = $1`, [id]);
+async function retrieveTask(id, user) {
+  const result = await pool.query(`SELECT ${TASK_COLUMNS} FROM visit_tasks WHERE id = $1 AND $2::bigint IS NOT NULL AND ${access.taskFilter(user, 'visit_tasks', '$2')}`, [id, user.id]);
   return result.rows[0] || null;
 }
 
@@ -272,11 +239,11 @@ async function exportTaskDetails(taskIds, user) {
 }
 
 async function createTask(data, user) {
+  const assignee = await canonicalAssignee(data.assigned_to_user_id, user);
   const selectedCustomer = await canonicalCustomer(customerId(data.customer_id));
   const location = requiredText(data.location, 'Location', 500);
   const reason = requiredText(data.reason_for_visit, 'Reason for visit', 5000);
   const meetingAt = futureTimestamp(data.meeting_at);
-  const assignee = await canonicalAssignee(data.assigned_to_user_id, user);
   const orderResult = await pool.query(
     'SELECT COALESCE(MAX(sort_order), 0) + 1 AS next_order FROM visit_tasks WHERE COALESCE(assigned_to_user_id, created_by_user_id) = $1',
     [assignee.id],
@@ -298,22 +265,23 @@ async function createTask(data, user) {
   if (String(assignee.id) !== String(user.id)) {
     await notifyUserId(assignee.id, taskNotification(saved, 'New visit task assigned', `${user.name || 'Sales Head'} assigned you a visit with ${saved.company_name}.`));
   }
-  return saved;
+  return (await retrieveTask(saved.id, user)) || { id: saved.id, out_of_scope: true };
 }
 
 async function updateTask(id, data, user) {
-  const existing = await retrieveTask(id);
+  const existing = await retrieveTask(id, user);
   if (!existing) return null;
   if (!canEditTask(existing, user)) throw httpError('You can edit only tasks assigned to you.', 403);
   const selectedCustomer = await canonicalCustomer(customerId(data.customer_id));
-  const assignee = TASK_MANAGER_ROLES.has(roleOf(user))
-    ? await canonicalAssignee(data.assigned_to_user_id || existing.assigned_to_user_id || existing.created_by_user_id, user)
-    : { id: Number(existing.assigned_to_user_id || existing.created_by_user_id), name: existing.assigned_to_name || existing.created_by_name };
-  const assignmentChanged = String(assignee.id) !== String(existing.assigned_to_user_id || existing.created_by_user_id);
+  const currentOwner = existing.assigned_to_user_id || existing.created_by_user_id;
+  const assignmentChanged = data.assigned_to_user_id != null && String(data.assigned_to_user_id) !== String(currentOwner);
+  const assignee = assignmentChanged
+    ? await canonicalAssignee(data.assigned_to_user_id, user)
+    : { id: currentOwner, name: existing.assigned_to_name || existing.created_by_name };
   const status = data.status || existing.status;
   if (!TASK_STATUSES.has(status)) throw httpError('Task status is invalid.');
   const result = await pool.query(
-    `UPDATE visit_tasks
+    `WITH saved AS (UPDATE visit_tasks
      SET customer_id = $1,
          client_name = $2,
          company_name = $3,
@@ -331,8 +299,13 @@ async function updateTask(id, data, user) {
          assigned_by_name = $15,
          assigned_at = $16,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $17
-     RETURNING ${TASK_COLUMNS}`,
+     WHERE id = $17 AND COALESCE(assigned_to_user_id,created_by_user_id)=$18
+       AND ${access.taskFilter(user, 'visit_tasks', '$19')}
+     RETURNING ${TASK_COLUMNS}),
+     logged AS (INSERT INTO access_audit(actor_id,entity,entity_key,previous_value,new_value)
+       SELECT $19::bigint,'task_assignment',id::text,to_jsonb($18::bigint),to_jsonb(assigned_to_user_id)
+       FROM saved WHERE assigned_to_user_id<>$18)
+     SELECT * FROM saved`,
     [selectedCustomer.id, selectedCustomer.contact_person_name, selectedCustomer.company_name,
       selectedCustomer.contact_person_phone || null,
       requiredText(data.location, 'Location', 500),
@@ -341,17 +314,18 @@ async function updateTask(id, data, user) {
       taskOrder(data.sort_order, existing.sort_order), assignee.id, assignee.name,
       assignmentChanged ? user.id : (existing.assigned_by_user_id || existing.created_by_user_id),
       assignmentChanged ? user.name : (existing.assigned_by_name || existing.created_by_name),
-      assignmentChanged ? new Date().toISOString() : (existing.assigned_at || existing.created_at || new Date().toISOString()), id],
+      assignmentChanged ? new Date().toISOString() : (existing.assigned_at || existing.created_at || new Date().toISOString()), id, currentOwner, user.id],
   );
   const saved = result.rows[0];
+  if (!saved) throw httpError('Task changed. Refresh and retry.', 409);
   if (assignmentChanged) {
     await notifyUserId(assignee.id, taskNotification(saved, 'Visit task assigned to you', `${user.name || 'Sales Head'} assigned you a visit with ${saved.company_name}.`));
   }
-  return saved;
+  return (await retrieveTask(saved.id, user)) || { id: saved.id, out_of_scope: true };
 }
 
 async function updateTaskStatus(id, status, user) {
-  const existing = await retrieveTask(id);
+  const existing = await retrieveTask(id, user);
   if (!existing) return null;
   if (!canManageTaskSchedule(existing, user)) throw httpError('You can only update tasks you created.', 403);
   if (TASK_MANAGER_ROLES.has(roleOf(user)) && !isTaskOwner(existing, user) && status !== 'cancelled') {
@@ -359,14 +333,14 @@ async function updateTaskStatus(id, status, user) {
   }
   if (!TASK_STATUSES.has(status)) throw httpError('Task status is invalid.');
   const result = await pool.query(
-    `UPDATE visit_tasks SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING ${TASK_COLUMNS}`,
-    [status, id],
+    `UPDATE visit_tasks SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND COALESCE(assigned_to_user_id,created_by_user_id)=$3 RETURNING ${TASK_COLUMNS}`,
+    [status, id, existing.assigned_to_user_id || existing.created_by_user_id],
   );
   return result.rows[0];
 }
 
 async function updateTaskReview(id, data, user) {
-  const existing = await retrieveTask(id);
+  const existing = await retrieveTask(id, user);
   if (!existing) return null;
   if (!canEditTask(existing, user)) throw httpError('Managers cannot edit another engineer’s task details.', 403);
   if (data.status === 'completed' && existing.status !== 'completed') throw httpError('Complete a visit using GPS location capture.', 400);
@@ -381,17 +355,17 @@ async function updateTaskReview(id, data, user) {
          priority = $5,
          sort_order = $6,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $7
+     WHERE id = $7 AND COALESCE(assigned_to_user_id,created_by_user_id)=$8
      RETURNING ${TASK_COLUMNS}`,
     [optionalText(data.review, 'Review', 5000), optionalText(data.remark, 'Remark', 5000),
       optionalText(data.next_activity, 'Next activity', 5000), status,
-      taskPriority(data.priority, existing.priority), taskOrder(data.sort_order, existing.sort_order), id],
+      taskPriority(data.priority, existing.priority), taskOrder(data.sort_order, existing.sort_order), id, existing.assigned_to_user_id || existing.created_by_user_id],
   );
   return result.rows[0];
 }
 
 async function rescheduleTask(id, data, user) {
-  const existing = await retrieveTask(id);
+  const existing = await retrieveTask(id, user);
   if (!existing) return null;
   if (!canManageTaskSchedule(existing, user)) {
     throw httpError('Only the assigned Sales Engineer or a Sales Manager can reschedule this task.', 403);
@@ -404,9 +378,9 @@ async function rescheduleTask(id, data, user) {
      SET meeting_at = $1,
          all_day = $2,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $3 AND status <> 'cancelled'
+     WHERE id = $3 AND COALESCE(assigned_to_user_id,created_by_user_id)=$4 AND status <> 'cancelled'
      RETURNING ${TASK_COLUMNS}`,
-    [meetingAt, allDay, id],
+    [meetingAt, allDay, id, existing.assigned_to_user_id || existing.created_by_user_id],
   );
   if (!result.rows[0]) throw httpError('This task was cancelled before it could be rescheduled.', 409);
   const saved = result.rows[0];
@@ -417,7 +391,7 @@ async function rescheduleTask(id, data, user) {
 }
 
 async function completeTask(id, data, user) {
-  const existing = await retrieveTask(id);
+  const existing = await retrieveTask(id, user);
   if (!existing) return null;
   if (!isTaskOwner(existing, user)) throw httpError('Only the assigned Sales Engineer can complete this task.', 403);
   if (existing.status === 'cancelled') throw httpError('A cancelled task cannot be completed.', 409);
@@ -430,9 +404,9 @@ async function completeTask(id, data, user) {
          completion_accuracy_m = $3,
          completed_at = CURRENT_TIMESTAMP,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $4 AND status <> 'cancelled'
+     WHERE id = $4 AND COALESCE(assigned_to_user_id,created_by_user_id)=$5 AND status <> 'cancelled'
      RETURNING ${TASK_COLUMNS}`,
-    [location.latitude, location.longitude, location.accuracy, id],
+    [location.latitude, location.longitude, location.accuracy, id, existing.assigned_to_user_id || existing.created_by_user_id],
   );
   if (!result.rows[0]) throw httpError('This task was cancelled before it could be completed.', 409);
   const saved = result.rows[0];
@@ -442,11 +416,11 @@ async function completeTask(id, data, user) {
 }
 
 async function deleteTask(id, user) {
-  const existing = await retrieveTask(id);
+  const existing = await retrieveTask(id, user);
   if (!existing) return null;
   if (!isTaskOwner(existing, user)) throw httpError('Managers cannot delete another engineer’s task. Cancel it instead.', 403);
-  const result = await pool.query('DELETE FROM visit_tasks WHERE id = $1 RETURNING id', [id]);
+  const result = await pool.query('DELETE FROM visit_tasks WHERE id = $1 AND COALESCE(assigned_to_user_id,created_by_user_id)=$2 RETURNING id', [id, user.id]);
   return result.rows[0] || null;
 }
 
-module.exports = { retrieveTasks, exportTaskDetails, createTask, updateTask, updateTaskStatus, updateTaskReview, rescheduleTask, completeTask, deleteTask };
+module.exports = { retrieveTask, retrieveTasks, exportTaskDetails, createTask, updateTask, updateTaskStatus, updateTaskReview, rescheduleTask, completeTask, deleteTask };

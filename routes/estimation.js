@@ -12,7 +12,7 @@ const {
   generatePoSheetPdf,
   getUploadedRequestQuotationPdf,
   getPoSheet,
-  getRequest,
+  getVisibleRequest,
   listEstimationRequests,
   markClientApproved,
   requestRevision,
@@ -63,7 +63,7 @@ router.post('/priorities', async (req, res) => {
 
 router.get('/:id', async (req, res) => {
   try {
-    res.json(await getRequest(req.params.id, currentUser(req)));
+    res.json(await getVisibleRequest(req.params.id, currentUser(req)));
   } catch (error) {
     handleError(res, 'Unable to retrieve estimation request', error);
   }

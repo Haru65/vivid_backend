@@ -42,7 +42,7 @@ function loadController() {
 
 test('task export is generated on the backend from user-accessible tasks', async () => {
   const { controller, calls } = loadController();
-  const exported = await controller.exportTaskDetails([11], { id: 7, name: 'Sales Engineer', role: 'sales_engineer' });
+  const exported = await controller.exportTaskDetails([11], { id: 7, name: 'Sales Engineer', role: 'sales_engineer', permissions: { 'tasks.read': { scope: 'SELF' } } });
 
   assert.match(exported.filename, /^Vivid-Tasks-\d{4}-\d{2}-\d{2}\.xlsx$/);
   assert.ok(Buffer.isBuffer(exported.buffer));
@@ -51,26 +51,17 @@ test('task export is generated on the backend from user-accessible tasks', async
   const worksheet = workbook.getWorksheet('Tasks');
   assert.equal(worksheet.getCell('F2').value, 'Client Contact');
   assert.equal(worksheet.getCell('G2').value, 'Vivid Client');
-  assert.equal(calls[0].values[0], 'sales_engineer');
-  assert.equal(calls[0].values[1], 7);
+  assert.deepEqual(calls[0].values, [7]);
+  assert.match(calls[0].sql, /COALESCE.*assigned_to_user_id.*created_by_user_id.* = \$1/);
 });
 
-test('task visibility query applies the Admin, Head, Manager, and Engineer hierarchy', async () => {
+test('task queries use configured permission independently of role and deny missing grants', async () => {
   const { controller, calls } = loadController();
-
-  await controller.retrieveTasks({ id: 1, role: 'admin' });
-  await controller.retrieveTasks({ id: 2, role: 'sales_head' });
-  await controller.retrieveTasks({ id: 3, role: 'presales' });
-  await controller.retrieveTasks({ id: 4, role: 'sales_engineer' });
-
-  assert.deepEqual(calls.map((call) => call.values), [
-    ['admin', 1],
-    ['sales_head', 2],
-    ['presales', 3],
-    ['sales_engineer', 4],
-  ]);
-  assert.match(calls[0].sql, /\$1 = 'admin'/);
-  assert.match(calls[0].sql, /\$1 = 'sales_head'/);
-  assert.match(calls[0].sql, /\$1 = 'presales'/);
-  assert.match(calls[0].sql, /assigned_user\.role IN \('sales_engineer', 'salesperson'\)/);
+  for (const scope of ['ALL', 'TEAM', 'SELF', 'NONE', undefined]) {
+    await controller.retrieveTasks({ id: 2, role: 'sales_head', permissions: { 'tasks.read': { scope } } });
+  }
+  assert.match(calls[0].sql, /AND TRUE/);
+  assert.match(calls[1].sql, /JOIN team_members/);
+  assert.match(calls[2].sql, /COALESCE.*assigned_to_user_id.*created_by_user_id.* = \$1/);
+  for (const call of calls.slice(3)) assert.match(call.sql, /AND FALSE/);
 });

@@ -1,3 +1,4 @@
+const access = require('./accessControlService');
 const pool = require('../config/db_connection');
 const { notifyRole, notifyUserId } = require('./notificationService');
 
@@ -103,7 +104,7 @@ async function listLeadChanges(user, db = pool) {
      FROM lead_change_requests r
      LEFT JOIN users s ON s.id = r.sales_head_id
      LEFT JOIN users e ON e.id = r.estimation_head_id
-     WHERE $1 = 'admin'
+     WHERE ($1 = 'admin'
        OR $1 = 'sales_head'
        OR ($1 = 'sales_engineer' AND r.requested_by_user_id = $2)
        OR ($1 = 'estimation_head' AND r.estimation_head_id = $2)
@@ -112,7 +113,8 @@ async function listLeadChanges(user, db = pool) {
        ))
        OR ($1 IN ('estimation_manager', 'estimation_engineer') AND r.status = 'applied' AND EXISTS (
          SELECT 1 FROM estimation_requests er WHERE er.lead_id = r.lead_id AND er.assigned_engineer_id = $2
-       ))
+       )))
+       AND (${access.roles.includes(user.role) ? `EXISTS (SELECT 1 FROM leads l WHERE l.id=r.lead_id AND ${access.leadFilter(user, 'l', '$2')}) OR ($1='admin' AND r.status='pending_md_approval')` : 'TRUE'})
      ORDER BY (r.status IN ('pending', 'pending_md_approval')) DESC, r.created_at DESC, r.id DESC`,
     [user.role, user.id],
   );

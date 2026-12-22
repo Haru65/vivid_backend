@@ -51,6 +51,7 @@ function normalizeUser(row) {
     email: row.email,
     phone: row.phone || '',
     role: row.role,
+    access_role: row.access_role || null,
     department: row.department || '',
     designation: row.designation || '',
     employee_code: row.employee_code || '',
@@ -64,7 +65,8 @@ function normalizeUser(row) {
 function userSelect(where = '') {
   return `
     SELECT id, first_name, last_name, email, phone, password_hash, role, department,
-           designation, employee_code, is_active, manager_id, created_at, updated_at
+           designation, employee_code, is_active, manager_id, created_at, updated_at,
+           to_jsonb(users)->>'access_role' AS access_role
     FROM users
     ${where}
   `;
@@ -189,13 +191,20 @@ async function listApprovalUsers() {
   });
 }
 
-function userValues(data = {}, { partial = false } = {}) {
+async function userValues(data = {}, { partial = false } = {}) {
   const values = {};
   if (!partial || data.first_name !== undefined) values.firstName = normalizeText(data.first_name, 'First name', 100, { required: !partial });
   if (!partial || data.last_name !== undefined) values.lastName = normalizeText(data.last_name, 'Last name', 100);
   if (!partial || data.email !== undefined) values.email = normalizeEmail(data.email);
   if (!partial || data.phone !== undefined) values.phone = normalizeText(data.phone, 'Phone', 20);
-  if (!partial || data.role !== undefined) values.role = normalizeRole(data.role);
+  if (typeof data.role === 'string' && data.role.startsWith('custom_')) {
+    const { rows } = await pool.query('SELECT role_key,base_role FROM access_roles WHERE role_key=$1', [data.role]);
+    if (!rows.length) throw appError('Choose an existing custom role.');
+    values.role = rows[0].base_role;
+    values.accessRole = rows[0].role_key;
+  } else if (!partial || data.role !== undefined) {
+    values.role = normalizeRole(data.role);
+  }
   if (!partial || data.department !== undefined) values.department = normalizeText(data.department, 'Department', 100);
   if (!partial || data.designation !== undefined) values.designation = normalizeText(data.designation, 'Designation', 150);
   if (!partial || data.employee_code !== undefined) values.employeeCode = normalizeText(data.employee_code, 'Employee code', 50);
@@ -206,14 +215,14 @@ function userValues(data = {}, { partial = false } = {}) {
 
 async function createUser(data, actor) {
   requireAdmin(actor);
-  const values = userValues(data);
+  const values = await userValues(data);
   const passwordHash = hashPassword(data.password);
   const result = await pool.query(
     `INSERT INTO users (
        first_name, last_name, email, phone, password_hash, role, department,
-       designation, employee_code, is_active, manager_id
+       designation, employee_code, is_active, manager_id${values.accessRole ? ", access_role" : ""}
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11${values.accessRole ? ", $12" : ""})
      RETURNING *`,
     [
       values.firstName,
@@ -227,6 +236,7 @@ async function createUser(data, actor) {
       values.employeeCode,
       values.isActive,
       values.managerId,
+      ...(values.accessRole ? [values.accessRole] : []),
     ],
   );
   return normalizeUser(result.rows[0]);
@@ -234,8 +244,8 @@ async function createUser(data, actor) {
 
 async function updateUser(id, data, actor) {
   requireAdmin(actor);
-  await getUserById(id);
-  const values = userValues(data, { partial: true });
+  const previous = await getUserById(id);
+  const values = await userValues(data, { partial: true });
   const updates = [];
   const params = [];
 
@@ -248,7 +258,10 @@ async function updateUser(id, data, actor) {
   if ('lastName' in values) add('last_name', values.lastName);
   if ('email' in values) add('email', values.email);
   if ('phone' in values) add('phone', values.phone);
-  if ('role' in values) add('role', values.role);
+  if ('role' in values) {
+    add('role', values.role);
+    if (values.accessRole || previous.access_role) add('access_role', values.accessRole || null);
+  }
   if ('department' in values) add('department', values.department);
   if ('designation' in values) add('designation', values.designation);
   if ('employeeCode' in values) add('employee_code', values.employeeCode);

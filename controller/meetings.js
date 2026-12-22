@@ -1,3 +1,4 @@
+const access = require('../services/accessControlService');
 const pool = require('../config/db_connection');
 const { logLeadActivity } = require('./leads');
 
@@ -91,13 +92,13 @@ function meetingValues(data, fallbackOwner) {
   };
 }
 
-async function leadForMeeting(leadId) {
+async function leadForMeeting(leadId, user) {
   if (!leadId) return null;
   const result = await pool.query(
     `SELECT id, company_name, assigned_to,
        NULLIF(to_jsonb(leads)->>'sales_owner_id', '')::BIGINT AS sales_owner_id
-     FROM leads WHERE id = $1`,
-    [leadId],
+     FROM leads WHERE id = $1 AND $2::bigint IS NOT NULL AND ${access.leadFilter(user, 'leads', '$2')}`,
+    [leadId, user.id],
   );
   if (!result.rows[0]) {
     const error = new Error('Lead not found.');
@@ -143,7 +144,7 @@ async function resolveMeetingOwner(values, user) {
 }
 
 async function assertCanManageLead(leadId, user) {
-  const lead = await leadForMeeting(leadId);
+  const lead = await leadForMeeting(leadId, user);
   if (!userCanAccessLead(lead, user)) {
     const error = new Error('Salespersons can only manage meetings for their assigned leads.');
     error.statusCode = 403;
@@ -162,6 +163,7 @@ async function retrieveMeetings(range, user) {
      LEFT JOIN leads l ON l.id = m.lead_id
      WHERE ($1::timestamptz IS NULL OR m.end_at >= $1::timestamptz)
        AND ($2::timestamptz IS NULL OR m.start_at <= $2::timestamptz)
+       AND (m.lead_id IS NULL OR ${access.leadFilter(user, 'l', '$4')})
        AND ($3::boolean = TRUE
          OR m.owner_user_id = $4
          OR (m.owner_user_id IS NULL AND m.owner_name = $5)
@@ -204,6 +206,7 @@ async function retrieveMeeting(id, user) {
      FROM meetings m
      LEFT JOIN leads l ON l.id = m.lead_id
      WHERE m.id = $1
+       AND (m.lead_id IS NULL OR ${access.leadFilter(user, 'l', '$3')})
        AND ($2::boolean = TRUE
          OR m.owner_user_id = $3
          OR (m.owner_user_id IS NULL AND m.owner_name = $4)

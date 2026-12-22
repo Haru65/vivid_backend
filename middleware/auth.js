@@ -45,7 +45,7 @@ async function authenticateToken(req, res, next) {
   try {
     const payload = jwt.verify(token, jwtSecret());
     const result = await pool.query(
-      `SELECT id, first_name, last_name, email, role, is_active
+      `SELECT id, first_name, last_name, email, role, is_active, to_jsonb(users)->>'access_role' AS access_role
        FROM users
        WHERE id = $1`,
       [payload.sub],
@@ -59,6 +59,7 @@ async function authenticateToken(req, res, next) {
       name: [user.first_name, user.last_name].filter(Boolean).join(' '),
       email: user.email,
       role: user.role,
+      access_role: user.access_role,
     };
     return next();
   } catch (error) {

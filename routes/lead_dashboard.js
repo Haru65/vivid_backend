@@ -1,6 +1,7 @@
+const access = require('../services/accessControlService');
 const express = require('express');
 const {
-  retrieveLeads,
+  retrieveLead, retrieveLeads,
   retrieveLeadActivities,
   createLeadActivity,
   retrieveLeadFollowups,
@@ -34,7 +35,19 @@ function handleActivityError(res, message, error) {
   res.status(status).json({ error: error.statusCode ? error.message : message });
 }
 
-router.get('/', async (req, res) => {
+router.get('/assignable-users', async (req, res) => {
+  res.json(await access.assignable(req.user, 'leads.assign'));
+});
+
+router.post('/create-lead', requireSalesRole, async (req, res) => {
+  try {
+    res.status(201).json(await createLead(req.body, currentUser(req)));
+  } catch (error) {
+    handleActivityError(res, 'Unable to create lead', error);
+  }
+});
+
+router.get('/', access.requirePermission('leads.read'), async (req, res) => {
   try {
     res.json(await retrieveLeads(currentUser(req)));
   } catch (error) {
@@ -66,6 +79,8 @@ router.get('/postal/states/:state/districts/:district/cities', async (req, res) 
     handleActivityError(res, 'Unable to retrieve cities', error);
   }
 });
+
+router.use(access.requirePermission('leads.read'));
 
 router.get('/:leadId/activities', async (req, res) => {
   try {
@@ -129,14 +144,6 @@ router.post('/:leadId/followups/:followupId/cancel', requireSalesRole, async (re
   }
 });
 
-router.post('/create-lead', requireSalesRole, async (req, res) => {
-  try {
-    res.status(201).json(await createLead(req.body, currentUser(req)));
-  } catch (error) {
-    handleActivityError(res, 'Unable to create lead', error);
-  }
-});
-
 router.put('/update-lead/:id', requireSalesRole, async (req, res) => {
   try {
     const lead = await updateLead(req.params.id, req.body, currentUser(req));
@@ -176,6 +183,13 @@ router.post('/accept-proposal/:id', requireSalesRole, async (req, res) => {
   } catch (error) {
     handleActivityError(res, 'Unable to accept proposal', error);
   }
+});
+
+router.get('/:id', async (req, res) => {
+  if (!/^[1-9]\d*$/.test(req.params.id)) return res.sendStatus(404);
+  const record = await retrieveLead(req.params.id, req.user);
+  if (!record) return res.status(404).json({ error: 'Record not found.' });
+  res.json(record);
 });
 
 module.exports = router;

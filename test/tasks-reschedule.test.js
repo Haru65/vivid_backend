@@ -47,7 +47,7 @@ test('admin can reschedule a Sales Engineer task without editing task details', 
   assert.equal(calls.length, 2);
   assert.match(calls[1].sql, /SET meeting_at = \$1/);
   assert.match(calls[1].sql, /status <> 'cancelled'/);
-  assert.deepEqual(calls[1].values, ['2099-02-15T08:30:00.000Z', false, engineerTask.id]);
+  assert.deepEqual(calls[1].values, ['2099-02-15T08:30:00.000Z', false, engineerTask.id, engineerTask.created_by_user_id]);
 });
 
 test('another Sales Engineer cannot reschedule someone else task', async () => {

@@ -1,3 +1,4 @@
+const access = require('./accessControlService');
 
 const pool = require('../config/db_connection');
 const { createQuotation, createQuotationRevision, updateQuotation } = require('../controller/quotations');
@@ -216,8 +217,27 @@ function scopePoSheetForUser(sheet, user) {
   };
 }
 
+function estimationFilter(user, actor) {
+  const owner = user.role === 'presales' ? 'er.sales_owner_id' : 'er.assigned_engineer_id';
+  return access.ownerFilter(user, 'estimation.read', owner, actor);
+}
+
+async function getVisibleRequest(id, user, client = pool) {
+  if (!user.permissions?.['estimation.read']) return getRequest(id, user, client);
+  const result = await client.query(requestQuery(
+    `WHERE er.id=$1 AND $2::bigint IS NOT NULL AND ${estimationFilter(user, '$2')}`), [id, user.id]);
+  if (!result.rows.length) throw appError('Estimation request not found.', 404);
+  return scopeRequestForPoAccess(result.rows[0], user);
+}
+
+// Sales actions continue to require visibility of the underlying lead.
 async function getRequest(id, user, client = pool) {
-  const result = await client.query(requestQuery('WHERE er.id = $1'), [id]);
+  if (user.role === 'estimation_engineer' && user.permissions?.['estimation.read']) {
+    return getVisibleRequest(id, user, client);
+  }
+  const result = access.roles.includes(user.role)
+    ? await client.query(requestQuery(`WHERE er.id=$1 AND $2::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', '$2')}`), [id, user.id])
+    : await client.query(requestQuery('WHERE er.id = $1'), [id]);
   const request = result.rows[0];
   if (!request) throw appError('Estimation request not found.', 404);
   if (!canViewRequest(user, request)) throw appError('You cannot view this estimation request.', 403);
@@ -227,7 +247,11 @@ async function getRequest(id, user, client = pool) {
 async function listEstimationRequests(user) {
   await backfillUploadedQuotationNumbers();
   let result;
-  if (['admin', 'sales_head', 'estimation_head', 'estimation_manager'].includes(user?.role) || user?.role === 'presales') {
+  if (user.permissions?.['estimation.read']) {
+    result = await pool.query(requestQuery(`WHERE $1::bigint IS NOT NULL AND ${estimationFilter(user, '$1')}`), [user.id]);
+  } else if (access.roles.includes(user.role)) {
+    result = await pool.query(requestQuery(`WHERE $1::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', '$1')}`), [user.id]);
+  } else if (['estimation_head', 'estimation_manager'].includes(user.role)) {
     result = await pool.query(requestQuery());
   } else if (ASSIGNED_ESTIMATION_ROLES.has(user?.role)) {
     result = await pool.query(requestQuery("WHERE er.assigned_engineer_id = $1 AND er.status <> 'revision_requested_by_sales'"), [user.id]);
@@ -261,8 +285,9 @@ async function reorderTeamPriorities(data, user) {
   const requests = await pool.query(
     `SELECT id, assigned_engineer_id, assigned_engineer_name, sales_owner_id, sales_owner_name, requested_by_user_id, requested_by_name
      FROM estimation_requests
-     WHERE id = ANY($1::int[])`,
-    [requestIds],
+     WHERE id = ANY($1::int[]) AND $2::bigint IS NOT NULL
+       AND ${team === 'sales' ? `EXISTS (SELECT 1 FROM leads l WHERE l.id=estimation_requests.lead_id AND ${access.leadFilter(user, 'l', '$2')})` : 'TRUE'}`,
+    [requestIds, user.id],
   );
   const belongsToEngineer = (request) => team === 'estimation'
     ? (String(request.assigned_engineer_id || '') === String(engineerId)
@@ -300,7 +325,7 @@ async function updateEnquiryState(id, data, user) {
   if (user.role === 'sales_engineer') {
     const { retrieveLead, updateLead } = require('../controller/leads');
     const { leadSnapshot } = require('./leadChangeService');
-    const lead = await retrieveLead(request.lead_id);
+    const lead = await retrieveLead(request.lead_id, user);
     return updateLead(request.lead_id, { ...leadSnapshot(lead), enquiry_state: enquiryState, change_reviewers: data.change_reviewers }, user);
   }
 
@@ -341,9 +366,9 @@ async function submitLeadToEstimation(leadId, user) {
       `SELECT id, customer_id, company_name, project_name, lead_status, assigned_to, NULLIF(to_jsonb(leads)->>'sales_owner_id', '')::BIGINT AS sales_owner_id, segment, site_location,
               consultant, enquiry_product, enquiry_notes, requirements_summary
        FROM leads
-       WHERE id = $1
+       WHERE id = $1 AND $2::bigint IS NOT NULL AND ${access.leadFilter(user, 'leads', '$2')}
        FOR UPDATE`,
-      [leadId],
+      [leadId, user.id],
     );
     const lead = leadResult.rows[0];
     if (!lead) throw appError('Lead not found.', 404);
@@ -428,7 +453,8 @@ async function submitLeadToEstimation(leadId, user) {
 }
 
 async function assignRequest(id, data, user) {
-  requireEstimationAllocator(user);
+  const scoped = !!user.permissions?.['estimation.assign'];
+  if (!scoped) requireEstimationAllocator(user);
   const engineerId = Number(data.engineer_id);
   if (!Number.isInteger(engineerId) || engineerId <= 0) throw appError('Estimation engineer is required.');
   const notes = text(data.assignment_notes, 'Assignment notes', 2000);
@@ -452,7 +478,8 @@ async function assignRequest(id, data, user) {
   let isReplacement = false;
   try {
     await client.query('BEGIN');
-    request = await getRequest(id, user, client);
+    if (scoped) await access.target(user, 'estimation.assign', engineerId, client);
+    request = await getVisibleRequest(id, user, client);
     previousEngineerId = request.assigned_engineer_id;
     previousEngineerName = request.assigned_engineer_name;
     isReplacement = Boolean(previousEngineerId) && String(previousEngineerId) !== String(engineerId);
@@ -534,7 +561,12 @@ async function assignRequest(id, data, user) {
     link_type: 'estimation_request',
     link_id: request.id,
   });
-  return getRequest(id, user);
+  if (scoped && user.role === 'estimation_engineer' && access.scope(user, 'estimation.read') !== 'ALL') {
+    // Reassigning a request can remove it from the allocator's visible queue.
+    try { return await getVisibleRequest(id, user); }
+    catch (error) { if (error.statusCode === 404) return { id: request.id }; throw error; }
+  }
+  return getVisibleRequest(id, user);
 }
 
 function uploadedPdfFilename(value) {
@@ -737,7 +769,7 @@ async function uploadRequestQuotationPdf(id, pdfData, metadata, user) {
 }
 
 async function getUploadedRequestQuotationPdf(id, user) {
-  await getRequest(id, user);
+  await getVisibleRequest(id, user);
   await backfillUploadedQuotationNumbers();
   const result = await pool.query(
     `SELECT quotation_number, revision_number, filename, mime_type, file_size, quote_value, pdf_data
@@ -1965,6 +1997,7 @@ async function generatePoSheetPdf(id, user) {
 }
 
 module.exports = {
+  getVisibleRequest,
   buildPoFrontSheetPdf,
   generatePoSheetPdf,
   getPoSheet,

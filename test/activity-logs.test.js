@@ -31,7 +31,7 @@ test('Estimation Head activity trail is restricted to approval events', async ()
 
 test('Admin activity trail remains unrestricted', async () => {
   const db = database();
-  await listActivityLogs({}, { id: 1, role: 'admin' }, db);
+  await listActivityLogs({}, { id: 1, role: 'admin', permissions: { 'leads.read': { scope: 'ALL' } } }, db);
 
   assert.equal(db.calls.some((call) => /activity_type IN \('approval_requested', 'approval'\)/.test(call.sql)), false);
 });
@@ -40,7 +40,7 @@ for (const role of ['admin', 'estimation_head', 'estimation_manager', 'sales_hea
   const memberRole = role === 'sales_head' ? 'sales_engineer' : 'estimation_engineer';
   test(`${role} project trail includes all actors and event types for the authorized project`, async () => {
     const db = database({ memberRole });
-    await listActivityLogs({ scope: 'team_dashboard', actor_id: '14', lead_id: '22' }, { id: 3, role }, db);
+    await listActivityLogs({ scope: 'team_dashboard', actor_id: '14', lead_id: '22' }, { id: 3, role, permissions: { 'leads.read': { scope: 'ALL' } } }, db);
     const activityQueries = db.calls.filter((call) => /FROM lead_activities/.test(call.sql));
     assert.equal(activityQueries.length, 4);
     for (const call of activityQueries) {
@@ -52,7 +52,7 @@ for (const role of ['admin', 'estimation_head', 'estimation_manager', 'sales_hea
 
   test(`${role} engineer overview remains limited to the selected actor`, async () => {
     const db = database({ memberRole });
-    await listActivityLogs({ scope: 'team_dashboard', actor_id: '14' }, { id: 3, role }, db);
+    await listActivityLogs({ scope: 'team_dashboard', actor_id: '14' }, { id: 3, role, permissions: { 'leads.read': { scope: 'ALL' } } }, db);
     for (const call of db.calls.filter((entry) => /FROM lead_activities/.test(entry.sql))) {
       assert.match(call.sql, /a\.actor_user_id = \$1/);
       assert.doesNotMatch(call.sql, /activity_type IN/);
@@ -88,7 +88,7 @@ test('admin can inspect projects assigned to the estimation head', async () => {
 test('invalid project and missing member cannot fall back to unrestricted dashboard logs', async () => {
   for (const query of [{ actor_id: '14', lead_id: 'invalid' }, { lead_id: '22' }]) {
     const db = database();
-    await assert.rejects(listActivityLogs({ scope: 'team_dashboard', ...query }, { id: 1, role: 'admin' }, db), { statusCode: 400 });
+    await assert.rejects(listActivityLogs({ scope: 'team_dashboard', ...query }, { id: 1, role: 'admin', permissions: { 'leads.read': { scope: 'ALL' } } }, db), { statusCode: 400 });
     assert.equal(db.calls.length, 0);
   }
 });

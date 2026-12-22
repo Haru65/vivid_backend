@@ -1,3 +1,4 @@
+const access = require('../services/accessControlService');
 const pool = require('../config/db_connection');
 const { logLeadActivity } = require('./leads');
 
@@ -312,8 +313,8 @@ async function retrieveCustomers(user) {
          WHERE owned.customer_id = c.id
            AND (NULLIF(to_jsonb(owned)->>'sales_owner_id', '')::BIGINT = $1 OR LOWER(TRIM(owned.assigned_to)) = LOWER(TRIM($2)))
        ) AS owns_linked_lead,
-       NULLIF((SELECT to_jsonb(source)->>'sales_owner_id' FROM leads source WHERE source.id = c.source_lead_id), '')::BIGINT AS sales_owner_id,
-       (SELECT source.assigned_to FROM leads source WHERE source.id = c.source_lead_id) AS assigned_to
+       NULLIF((SELECT to_jsonb(source)->>'sales_owner_id' FROM leads source WHERE source.id = c.source_lead_id AND ${access.leadFilter(user, 'source', '$1')}), '')::BIGINT AS sales_owner_id,
+       (SELECT source.assigned_to FROM leads source WHERE source.id = c.source_lead_id AND ${access.leadFilter(user, 'source', '$1')}) AS assigned_to
      FROM customers c
      ORDER BY c.created_at DESC, c.id DESC`,
     [user?.id || null, actorName(user)],
@@ -573,9 +574,9 @@ async function convertLeadToCustomer(leadId, user) {
               billing_state, billing_district, billing_city, billing_pincode, precise_location,
               customer_id, NULLIF(to_jsonb(leads)->>'sales_owner_id', '')::BIGINT AS sales_owner_id, assigned_to
        FROM leads
-       WHERE id = $1
+       WHERE id = $1 AND $2::bigint IS NOT NULL AND ${access.leadFilter(user, 'leads', '$2')}
        FOR SHARE`,
-      [leadId],
+      [leadId, user.id],
     );
 
     const lead = leadResult.rows[0];

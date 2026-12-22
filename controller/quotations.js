@@ -1,3 +1,4 @@
+const access = require('../services/accessControlService');
 const pool = require('../config/db_connection');
 const { logLeadActivity } = require('./leads');
 const { generateQuotationPdf } = require('../services/quotationGeneration');
@@ -150,9 +151,10 @@ async function quotationForAccess(db, id, user, { lock = false, permission = 'vi
      FROM quotations q
      LEFT JOIN leads l ON l.id = q.lead_id
      LEFT JOIN estimation_requests er ON er.id = q.estimation_request_id
-     WHERE q.id = $1
+     WHERE q.id = $1 AND $2::bigint IS NOT NULL
+       AND ${access.roles.includes(user.role) ? access.leadFilter(user, 'l', '$2') : 'TRUE'}
      ${lock ? 'FOR UPDATE OF q' : ''}`,
-    [id],
+    [id, user.id],
   );
   const quotation = result.rows[0];
   if (!quotation) throw appError('Quotation not found.', 404);
@@ -364,13 +366,9 @@ async function retrieveQuotations(user) {
   const role = roleOf(user);
   let where = '';
   let params = [];
-  if (isIndividualSales(user)) {
-    params = [user?.id || null, actorName(user)];
-    where = `WHERE EXISTS (
-      SELECT 1 FROM leads l
-      WHERE l.id = q.lead_id
-        AND (NULLIF(to_jsonb(l)->>'sales_owner_id', '')::BIGINT = $1 OR LOWER(TRIM(l.assigned_to)) = LOWER(TRIM($2)))
-    )`;
+  if (access.roles.includes(role)) {
+    params = [user.id];
+    where = `WHERE $1::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', '$1')}`;
   } else if (['estimation_manager', 'estimation_engineer'].includes(role)) {
     params = [user?.id || null];
     where = `WHERE q.prepared_by_user_id = $1

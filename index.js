@@ -70,6 +70,8 @@ app.use(express.json({ limit: '1mb' }));
 app.use('/health', createHealthRouter());
 app.use('/auth', authRouter);
 app.use(authenticateToken);
+app.use(require('./services/accessControlService').loadPermissions);
+app.use('/access', require('./routes/access'));
 
 app.use('/leads', leadRouter);
 app.use('/customers', customerRouter);

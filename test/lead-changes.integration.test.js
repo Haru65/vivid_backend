@@ -15,6 +15,8 @@ test('PostgreSQL: submission, Estimation Head approval, logs, notification targe
   const deps = { pool: { connect: async () => db } };
   try {
     await client.query(`
+      CREATE TEMP TABLE legacy_lead_owners (lead_id INTEGER, user_id BIGINT, original_name TEXT);
+      CREATE TEMP TABLE access_audit (actor_id BIGINT, entity TEXT, entity_key TEXT, previous_value JSONB, new_value JSONB);
       CREATE TEMP TABLE users (id BIGINT PRIMARY KEY, first_name TEXT, last_name TEXT, role TEXT, is_active BOOLEAN);
       INSERT INTO users VALUES (1, 'Sales', 'Engineer', 'sales_engineer', TRUE), (2, 'Sales', 'Head', 'sales_head', TRUE),
         (3, 'Estimation', 'Head', 'estimation_head', TRUE), (4, 'Estimation', 'Engineer', 'estimation_engineer', TRUE),
@@ -52,8 +54,8 @@ test('PostgreSQL: submission, Estimation Head approval, logs, notification targe
         VALUES (8, 7, 'assigned', 4, 3);
     `);
     await createLeadChangeRequestSchema({ query: (sql) => client.query(sql.replace('CREATE TABLE IF NOT EXISTS lead_change_requests', 'CREATE TEMP TABLE lead_change_requests')) });
-    const salesEngineer = { id: 1, name: 'Sales Engineer', role: 'sales_engineer' };
-    const salesHead = { id: 2, name: 'Sales Head', role: 'sales_head' };
+    const salesEngineer = { permissions: { 'leads.read': { scope: 'SELF' } }, id: 1, name: 'Sales Engineer', role: 'sales_engineer' };
+    const salesHead = { permissions: { 'leads.read': { scope: 'ALL' }, 'leads.assign': { scope: 'ALL' } }, id: 2, name: 'Sales Head', role: 'sales_head' };
     const estimationHead = { id: 3, name: 'Estimation Head', role: 'estimation_head' };
     const original = (await client.query('SELECT *, enquiry_date::text AS enquiry_date FROM leads WHERE id = 7')).rows[0];
     await client.query('BEGIN');
@@ -66,8 +68,8 @@ test('PostgreSQL: submission, Estimation Head approval, logs, notification targe
     const applied = await reviewLeadChange(requestId, 'approve', 'Estimation reviewed', estimationHead, deps);
     assert.equal(applied.status, 'applied');
     assert.deepEqual((await client.query('SELECT priority, enquiry_product FROM leads WHERE id = 7')).rows[0], { priority: 'High', enquiry_product: 'Panel A' });
-    // Only Admin and Sales Head can reassign; exercise both permitted paths.
-    for (const [actor, ownerId] of [[{ id: 20, name: 'Admin', role: 'admin' }, 7], [salesHead, 1]]) {
+    // Both actors have explicit permission to reassign.
+    for (const [actor, ownerId] of [[{ id: 20, name: 'Admin', role: 'admin', permissions: salesHead.permissions }, 7], [salesHead, 1]]) {
       const latest = (await client.query('SELECT *, enquiry_date::text AS enquiry_date FROM leads WHERE id = 7')).rows[0];
       await client.query('BEGIN');
       const reassigned = await updateLead(7, { ...latest, sales_owner_id: ownerId }, actor, { db });

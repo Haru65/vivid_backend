@@ -1,3 +1,4 @@
+const access = require('./accessControlService');
 
 const pool = require('../config/db_connection');
 
@@ -119,16 +120,41 @@ async function notifyLeadClassificationChange({
   }, db)));
 }
 
+function notificationScope(user, actor) {
+  if (!access.roles.includes(user.role)) return "AND COALESCE(link_type,'') NOT IN ('task','task_planning')";
+  const planning = access.scope(user, 'tasks.read') === 'NONE' ? "AND link_type IS DISTINCT FROM 'task_planning'" : '';
+  return `${planning} AND (link_type IS DISTINCT FROM 'task' OR EXISTS (
+    SELECT 1 FROM visit_tasks task WHERE task.id=user_notifications.link_id AND ${access.taskFilter(user, 'task', actor)}))
+    AND (link_type IS DISTINCT FROM 'lead' OR EXISTS (
+      SELECT 1 FROM leads l WHERE l.id=user_notifications.link_id AND ${access.leadFilter(user, 'l', actor)}))
+    AND (link_type IS DISTINCT FROM 'lead_change_request' OR EXISTS (
+      SELECT 1 FROM lead_change_requests r JOIN leads l ON l.id=r.lead_id
+      WHERE r.id=user_notifications.link_id AND (${access.leadFilter(user, 'l', actor)}
+        OR ${user.role === 'admin' ? "r.status='pending_md_approval'" : 'FALSE'})))
+    AND (link_type IS DISTINCT FROM 'estimation_request' OR EXISTS (
+      SELECT 1 FROM estimation_requests er JOIN leads l ON l.id=er.lead_id
+      WHERE er.id=user_notifications.link_id AND ${access.leadFilter(user, 'l', actor)}))`;
+}
+
+// Older review messages contain organization-wide totals. Never send those snapshots
+// to a restricted reader, including after a permission downgrade.
+function visibleNotification(row, user) {
+  if (row.category !== 'task_planning_review' ||
+      (access.scope(user, 'tasks.read') === 'ALL' && !user.permissions['tasks.read'].legacy)) return row;
+  return { ...row, body: 'Open Tasks to review your current weekly visit plan.',
+    metadata: { week_start: row.metadata?.week_start } };
+}
+
 async function listNotifications(user) {
   const result = await pool.query(
     `SELECT *
      FROM user_notifications
-     WHERE recipient_user_id = $1
+     WHERE recipient_user_id = $1 ${notificationScope(user, '$1')}
      ORDER BY read_at NULLS FIRST, created_at DESC, id DESC
      LIMIT 80`,
     [user?.id || null],
   );
-  return result.rows;
+  return result.rows.map(row => visibleNotification(row, user));
 }
 
 async function markNotificationRead(id, user) {
@@ -136,12 +162,12 @@ async function markNotificationRead(id, user) {
     `UPDATE user_notifications
      SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP)
      WHERE id = $1
-       AND recipient_user_id = $2
+       AND recipient_user_id = $2 ${notificationScope(user, '$2')}
      RETURNING *`,
     [id, user?.id || null],
   );
   if (!result.rows[0]) throw appError('Notification not found.', 404);
-  return result.rows[0];
+  return visibleNotification(result.rows[0], user);
 }
 
 async function markAllNotificationsRead(user) {
@@ -149,11 +175,11 @@ async function markAllNotificationsRead(user) {
     `UPDATE user_notifications
      SET read_at = COALESCE(read_at, CURRENT_TIMESTAMP)
      WHERE read_at IS NULL
-       AND recipient_user_id = $1
+       AND recipient_user_id = $1 ${notificationScope(user, '$1')}
      RETURNING *`,
     [user?.id || null],
   );
-  return { updated: result.rowCount, notifications: result.rows };
+  return { updated: result.rowCount, notifications: result.rows.map(row => visibleNotification(row, user)) };
 }
 
 module.exports = {

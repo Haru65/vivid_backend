@@ -1,3 +1,4 @@
+const access = require('./accessControlService');
 const pool = require('../config/db_connection');
 const { logLeadActivity } = require('../controller/leads');
 const { createProjectFromHandover } = require('./projectService');
@@ -112,7 +113,7 @@ function handoverSelect(whereClause = '', orderClause = 'ORDER BY h.created_at D
   `;
 }
 
-async function quotationBundle(client, quotationId, lock = false) {
+async function quotationBundle(client, quotationId, user, lock = false) {
   const result = await client.query(
     `SELECT q.*,
       l.lead_status,
@@ -136,9 +137,10 @@ async function quotationBundle(client, quotationId, lock = false) {
        ORDER BY CASE WHEN c.id = l.customer_id THEN 0 WHEN c.source_lead_id = l.id THEN 1 ELSE 2 END, c.id
        LIMIT 1
      ) c ON TRUE
-     WHERE q.id = $1
+     WHERE q.id = $1 AND $2::bigint IS NOT NULL
+       AND ${access.roles.includes(user.role) ? access.leadFilter(user, 'l', '$2') : 'TRUE'}
      ${lock ? 'FOR UPDATE OF q' : ''}`,
-    [quotationId],
+    [quotationId, user.id],
   );
   return result.rows[0] || null;
 }
@@ -160,7 +162,7 @@ async function checkHandoverEligibility({
 }) {
   const blockers = [];
   const warnings = [];
-  const quotation = await quotationBundle(client, quotationId, lockQuotation);
+  const quotation = await quotationBundle(client, quotationId, user, lockQuotation);
 
   if (!quotation) {
     return { eligible: false, blockers: ['Quotation not found.'], warnings: [], quotation: null, customer: null, salesOrder: null };
@@ -357,7 +359,7 @@ async function createHandover(data, user) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const quotation = await quotationBundle(client, values.quotationId, true);
+    const quotation = await quotationBundle(client, values.quotationId, user, true);
     if (!quotation) throw appError('Quotation not found.', 404);
 
     if (values.customerPoNumber || values.customerPoDate) {
@@ -460,12 +462,17 @@ async function listHandovers(user) {
       OR NULLIF(to_jsonb(l)->>'sales_owner_id', '')::BIGINT = $1
       OR (NULLIF(to_jsonb(l)->>'sales_owner_id', '') IS NULL AND l.assigned_to = $2)`;
   }
+  if (access.roles.includes(role)) {
+    if (!params.length) params.push(user.id);
+    where = `WHERE (${where ? where.slice(6) : 'TRUE'}) AND $1::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', '$1')}`;
+  }
   const result = await pool.query(handoverSelect(where), params);
   return result.rows;
 }
 
 async function getHandover(id, user) {
-  const result = await pool.query(handoverSelect('WHERE h.id = $1', ''), [id]);
+  const where = access.roles.includes(user.role) ? access.leadFilter(user, 'l', '$2') : 'TRUE';
+  const result = await pool.query(handoverSelect(`WHERE h.id = $1 AND $2::bigint IS NOT NULL AND ${where}`, ''), [id, user.id]);
   const handover = result.rows[0];
   if (!handover) throw appError('Handover not found.', 404);
   const ownsHandover = String(handover.created_by_user_id || '') === String(user?.id || '')
@@ -488,7 +495,7 @@ async function updateHandover(id, data, user) {
     const handover = existing.rows[0];
     if (!handover) throw appError('Handover not found.', 404);
     if (!EDITABLE_STATUSES.has(handover.status)) throw appError(`Cannot edit a ${handover.status} handover.`, 409);
-    const existingQuotation = await quotationBundle(client, handover.quotation_id);
+    const existingQuotation = await quotationBundle(client, handover.quotation_id, user);
     if (!existingQuotation || !canAccessBundle(existingQuotation, user)) {
       throw appError('You can update only handovers for your assigned leads.', 403);
     }

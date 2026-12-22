@@ -1,3 +1,4 @@
+const access = require('./accessControlService');
 const pool = require('../config/db_connection');
 const { logLeadActivity } = require('../controller/leads');
 const { checkNegotiationApprovalRequirement, extractNumber } = require('./negotiationAuthorityService');
@@ -175,9 +176,10 @@ async function quotationForAccess(client, quotationId, user, lock = false) {
     `SELECT q.*, l.assigned_to, NULLIF(to_jsonb(l)->>'sales_owner_id', '')::BIGINT AS sales_owner_id
      FROM quotations q
      LEFT JOIN leads l ON l.id = q.lead_id
-     WHERE q.id = $1
+     WHERE q.id = $1 AND $2::bigint IS NOT NULL
+       AND ${access.roles.includes(user.role) ? access.leadFilter(user, 'l', '$2') : 'TRUE'}
      ${lock ? 'FOR UPDATE OF q' : ''}`,
-    [quotationId],
+    [quotationId, user.id],
   );
   const quotation = result.rows[0];
   if (!quotation) throw appError('Quotation not found.', 404);

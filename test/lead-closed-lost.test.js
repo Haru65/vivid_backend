@@ -13,7 +13,7 @@ function workflow(initialLead, { failActivity = false } = {}) {
       if (sql === 'BEGIN') { pending = stored && { ...stored }; return { rows: [] }; }
       if (sql === 'COMMIT') { stored = pending; return { rows: [] }; }
       if (sql === 'ROLLBACK') { pending = undefined; return { rows: [] }; }
-      if (/SELECT \* FROM leads/.test(sql)) return { rows: pending ? [pending] : [] };
+      if (/SELECT leads\.\*,[\s\S]+AS resolved_owner_id FROM leads/.test(sql)) return { rows: pending ? [pending] : [] };
       if (/UPDATE leads SET lead_status = 'Lost'/.test(sql)) {
         pending = { ...pending, lead_status: 'Lost', loss_reason: values[1], status_before_hold: null, hold_reason: null, held_at: null };
         return { rows: [] };
@@ -42,7 +42,7 @@ function workflow(initialLead, { failActivity = false } = {}) {
   return { close: require(controllerPath).setLeadWorkflowState, calls, stored: () => stored };
 }
 
-const engineer = { id: 7, role: 'sales_engineer', name: 'Sales Engineer' };
+const engineer = { id: 7, role: 'sales_engineer', name: 'Sales Engineer', permissions: { 'leads.read': { scope: 'SELF' } } };
 const lead = { id: 22, lead_status: 'New', sales_owner_id: 7, company_name: 'Legacy customer' };
 
 test('Closed Lost saves status, reason and audit without requiring unrelated legacy enquiry fields', async () => {

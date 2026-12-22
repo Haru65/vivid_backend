@@ -1,14 +1,29 @@
+const access = require('../services/accessControlService');
 const express = require('express');
 const { optionalUser, requireRoles } = require('../middleware/auth');
-const { retrieveTasks, exportTaskDetails, createTask, updateTask, updateTaskStatus, updateTaskReview, rescheduleTask, completeTask, deleteTask } = require('../controller/tasks');
+const { retrieveTask, retrieveTasks, exportTaskDetails, createTask, updateTask, updateTaskStatus, updateTaskReview, rescheduleTask, completeTask, deleteTask } = require('../controller/tasks');
 
 const router = express.Router();
 router.use(requireRoles('admin', 'sales_head', 'sales_engineer', 'salesperson', 'presales'));
 
 function handleError(res, message, error) {
-  console.error(`${message}:`, error);
+  if (!error.statusCode || error.statusCode >= 500) console.error(`${message}:`, error);
   res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : message });
 }
+
+router.get('/assignable-users', async (req, res) => {
+  res.json(await access.assignable(req.user, 'tasks.assign'));
+});
+
+router.post('/', async (req, res) => {
+  try {
+    res.status(201).json(await createTask(req.body, optionalUser(req)));
+  } catch (error) {
+    handleError(res, 'Unable to create task', error);
+  }
+});
+
+router.use(access.requirePermission('tasks.read'));
 
 router.get('/', async (req, res) => {
   try {
@@ -26,14 +41,6 @@ router.post('/export', async (req, res) => {
     res.send(exported.buffer);
   } catch (error) {
     handleError(res, 'Unable to export task details', error);
-  }
-});
-
-router.post('/', async (req, res) => {
-  try {
-    res.status(201).json(await createTask(req.body, optionalUser(req)));
-  } catch (error) {
-    handleError(res, 'Unable to create task', error);
   }
 });
 
@@ -95,6 +102,13 @@ router.delete('/:id', async (req, res) => {
   } catch (error) {
     handleError(res, 'Unable to delete task', error);
   }
+});
+
+router.get('/:id', async (req, res) => {
+  if (!/^[1-9]\d*$/.test(req.params.id)) return res.sendStatus(404);
+  const record = await retrieveTask(req.params.id, req.user);
+  if (!record) return res.status(404).json({ error: 'Record not found.' });
+  res.json(record);
 });
 
 module.exports = router;

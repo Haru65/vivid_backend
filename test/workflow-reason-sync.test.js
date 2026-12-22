@@ -13,7 +13,7 @@ function salesWorkflow({ leadStatus = 'Qualified', estimationStatus = 'in_progre
   const db = {
     async query(sql, values = []) {
       if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return { rows: [] };
-      if (/SELECT \* FROM leads/.test(sql)) return { rows: [{ ...lead }] };
+      if (/SELECT leads\.\*,[\s\S]+AS resolved_owner_id FROM leads/.test(sql)) return { rows: [{ ...lead }] };
       if (/UPDATE leads SET status_before_hold = lead_status/.test(sql)) {
         lead = { ...lead, status_before_hold: lead.lead_status, lead_status: 'On Hold', hold_reason: values[1] };
         return { rows: [] };
@@ -88,7 +88,7 @@ function estimationWorkflow({ estimationStatus = 'in_progress', leadStatus = 'Qu
   };
 }
 
-const salesUser = { id: 7, role: 'sales_engineer', name: 'Sales Engineer' };
+const salesUser = { id: 7, role: 'sales_engineer', name: 'Sales Engineer', permissions: { 'leads.read': { scope: 'SELF' } } };
 const estimationUser = { id: 8, role: 'estimation_engineer', name: 'Estimation Engineer' };
 
 test('Sales hold reason is copied to the linked Estimation workflow', async () => {

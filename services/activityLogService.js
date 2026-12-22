@@ -1,3 +1,4 @@
+const access = require('./accessControlService');
 const pool = require('../config/db_connection');
 
 const ALLOWED_ACTIVITY_TYPES = new Set([
@@ -79,6 +80,11 @@ async function listActivityLogs(query = {}, user = {}, db = pool) {
     return `$${values.length}`;
   };
 
+  const scoped = access.roles.includes(user.role) && access.scope(user, 'leads.read') !== 'ALL';
+  if (scoped) {
+    const actor = addValue(user.id);
+    conditions.push(`${actor}::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', actor)}`);
+  }
   const actorIdText = String(query.actor_id || '').trim();
   const actorId = /^\d+$/.test(actorIdText) && Number.isSafeInteger(Number(actorIdText)) ? Number(actorIdText) : 0;
   const leadIdText = String(query.lead_id || '').trim();
@@ -163,12 +169,12 @@ async function listActivityLogs(query = {}, user = {}, db = pool) {
   const metadataWhere = approvalOnly
     ? " WHERE activity_type IN ('approval_requested', 'approval')"
     : '';
-  const metadataValues = teamDashboard ? values : [];
+  const metadataValues = scoped || teamDashboard ? values : [];
   const [typesResult, actorsResult] = await Promise.all([
-    db.query(teamDashboard
+    db.query(scoped || teamDashboard
       ? `SELECT DISTINCT a.activity_type ${baseFrom} ORDER BY a.activity_type ASC`
       : `SELECT DISTINCT activity_type FROM lead_activities${metadataWhere} ORDER BY activity_type ASC`, metadataValues),
-    db.query(teamDashboard ? `
+    db.query(scoped || teamDashboard ? `
       SELECT a.actor_name, MIN(a.actor_user_id) AS actor_user_id
       ${baseFrom} AND NULLIF(TRIM(a.actor_name), '') IS NOT NULL
       GROUP BY a.actor_name ORDER BY a.actor_name ASC
