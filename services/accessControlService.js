@@ -2,14 +2,17 @@ const pool = require('../config/db_connection');
 
 const roles = ['admin', 'sales_head', 'salesperson', 'sales_engineer', 'presales'];
 const keys = ['leads.read', 'leads.assign', 'tasks.read', 'tasks.assign'];
+// Keep sales roles separate because lead filters use this list.
+const estimationRoles = ['estimation_head', 'estimation_manager', 'estimation_engineer'];
 const estimationKeys = ['estimation.read', 'estimation.assign'];
-const departmentKeys = { sales: keys, estimation: estimationKeys, presales: [...keys, ...estimationKeys] };
+const departmentKeys = { sales: keys, estimation: [...estimationKeys, 'frontsheet.read', 'reports.read'], presales: [...keys, ...estimationKeys] };
 async function permissionKeys(role, customRole, db = pool) {
   if (customRole) {
     const { rows } = await db.query("SELECT to_jsonb(r)->>'department' AS department FROM access_roles r WHERE role_key=$1", [customRole]);
     if (!rows.length) return [];
     if (rows[0].department) return departmentKeys[rows[0].department];
   }
+  if (estimationRoles.includes(role)) return departmentKeys.estimation;
   return roles.includes(role) || customRole ? keys : [];
 }
 const scopes = ['ALL', 'TEAM', 'SELF', 'NONE'];
@@ -26,6 +29,8 @@ async function loadPermissions(req, res, next) {
        LEFT JOIN role_permissions p ON p.role=$2 AND p.permission_key=k
        LEFT JOIN user_permission_overrides o ON o.user_id=$3 AND o.permission_key=k`,
       [allowed, req.user.access_role || req.user.role, req.user.id]);
+    // Before migration 038 there are no built-in estimation defaults.
+    if (!req.user.access_role && estimationRoles.includes(req.user.role) && rows.every(row => row.source === 'default')) return next();
     req.user.permissions = Object.fromEntries(rows.map(({ k, ...value }) => [k, value]));
   }
   next();
@@ -101,4 +106,4 @@ async function audit(db, actor, entity, id, before, after) {
   [actor.id, entity, String(id), JSON.stringify(before), JSON.stringify(after)]);
 }
 
-module.exports = { departmentKeys, permissionKeys, ownerFilter, roles, keys, scopes, loadPermissions, scope, requirePermission, leadOwner, leadFilter, taskFilter, assignable, target, audit, denied };
+module.exports = { estimationRoles, departmentKeys, permissionKeys, ownerFilter, roles, keys, scopes, loadPermissions, scope, requirePermission, leadOwner, leadFilter, taskFilter, assignable, target, audit, denied };

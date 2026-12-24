@@ -3,7 +3,10 @@ const { USER_ROLES } = require('../controller/userManagement');
 const router = require('express').Router();
 const pool = require('../config/db_connection');
 const { requireRoles } = require('../middleware/auth');
-const { roles, keys, scopes, audit, departmentKeys, permissionKeys, assignable } = require('../services/accessControlService');
+const { roles, estimationRoles, keys, scopes, audit, departmentKeys, permissionKeys, assignable } = require('../services/accessControlService');
+
+const legacyEstimationKeys = ['estimation.read', 'estimation.assign'];
+const editableRoles = [...roles, ...estimationRoles];
 
 function check(condition, message) {
   if (!condition) throw Object.assign(new Error(message), { statusCode: 400 });
@@ -47,7 +50,11 @@ router.post('/roles', async (req, res) => {
   const legacy = department === undefined;
   check(legacy || (typeof department === 'string' && Object.hasOwn(workflows, department) && !('base_role' in req.body)), 'Choose a department.');
   const base_role = legacy ? req.body?.base_role : workflows[department];
-  const allowed = legacy ? keys : departmentKeys[department];
+  let allowed = legacy ? keys : departmentKeys[department];
+  if (department === 'estimation') {
+    const ready = await pool.query("SELECT 1 FROM role_permissions WHERE role='estimation_head' AND permission_key='frontsheet.read'");
+    if (!ready.rowCount) allowed = legacyEstimationKeys;
+  }
   const label = typeof name === 'string' ? name.trim().replace(/\s+/g, ' ') : '';
   check(label && label.length <= 80, 'Enter a role name of up to 80 characters.');
   check(!USER_ROLES.has(label.toLowerCase().replace(/[ -]/g, '_')), 'This name is reserved for a built-in role.');
@@ -90,8 +97,11 @@ router.get('/', async (req, res) => {
   const customRoles = canCreateRoles ? (await pool.query(
     "SELECT role_key,name,base_role,to_jsonb(r)->>'department' AS department FROM access_roles r WHERE role_key<>base_role ORDER BY lower(name)"
   )).rows : [];
-  res.json({ allocations: allocations.rows, teams: teams.rows, defaults: defaults.rows, overrides: overrides.rows,
-    customRoles, canCreateRoles, departmentKeys: await departmentsReady() ? departmentKeys : null, roles: [...roles, ...customRoles.map(item => item.role_key)], keys, scopes });
+  const estimationReady = defaults.rows.some(row => row.role === 'estimation_head' && row.permission_key === 'frontsheet.read');
+  const availableRoles = estimationReady ? editableRoles : roles;
+  const availableKeys = estimationReady ? departmentKeys : { ...departmentKeys, estimation: legacyEstimationKeys };
+  res.json({ estimationReady, allocations: allocations.rows, teams: teams.rows, defaults: defaults.rows, overrides: overrides.rows,
+    customRoles, canCreateRoles, departmentKeys: await departmentsReady() ? availableKeys : null, roles: [...availableRoles, ...customRoles.map(item => item.role_key)], keys, scopes });
 });
 
 async function saveTeam(req, res) {
@@ -129,16 +139,16 @@ router.put('/permissions/:kind/:key', async (req, res) => {
   const { kind, key } = req.params;
   const override = kind === 'user';
   check(override || kind === 'role', 'Invalid role.');
-  if (!override && !roles.includes(key)) check(key.startsWith('custom_') && await roleCatalogReady(), 'Invalid role.');
+  if (!override && !editableRoles.includes(key)) check(key.startsWith('custom_') && await roleCatalogReady(), 'Invalid role.');
   const table = override ? 'user_permission_overrides' : 'role_permissions';
   const column = override ? 'user_id' : 'role';
   const entries = Object.entries(req.body || {});
-  check(entries.length && entries.every(([k, v]) => departmentKeys.presales.includes(k) &&
+  check(entries.length && entries.every(([k, v]) => (keys.includes(k) || departmentKeys.estimation.includes(k)) &&
     (scopes.includes(v) || (override && v === null))), 'Invalid permission settings.');
   await transaction(async db => {
     const subject = override
       ? (await db.query("SELECT role,to_jsonb(users)->>'access_role' AS access_role FROM users WHERE id=$1 FOR UPDATE", [id(key)])).rows[0]
-      : { role: key, access_role: roles.includes(key) ? null : key };
+      : { role: key, access_role: editableRoles.includes(key) ? null : key };
     const allowed = await permissionKeys(subject?.role, subject?.access_role, db);
     check(entries.every(([k]) => allowed.includes(k)), 'Permission unavailable for this role.');
     const read = async () => (await db.query(`SELECT * FROM ${table} WHERE ${column}=$1 ORDER BY permission_key FOR UPDATE`, [key])).rows;

@@ -6,7 +6,7 @@ The existing CRM schema represents a single business database. No tenant or orga
 
 1. Back up the database and record the current backend and frontend revisions. Test the release on a restored staging copy. Confirm users, leads and visit_tasks exist with the ownership columns from config/db_schema.js.
 2. Review name-only leads and ambiguous matches. Only unique matches are captured once in legacy_lead_owners. Later profile renames cannot claim those leads. Existing leads are unchanged. Review the remaining records with the customer.
-3. Apply migrations 033 through 037 in order as the table owner before restarting the new backend. Index creation can block writes, so schedule a maintenance window. Migration 035 targets the local application role vivid in public. Verify the role and schema before applying it elsewhere. It grants insert-only access to the audit table and keeps ownership with the migration role.
+3. Apply migrations 033 through 038 in order as the table owner before restarting the new backend. Index creation can block writes, so schedule a maintenance window. Migration 035 targets the local application role vivid in public. Verify the role and schema before applying it elsewhere. It grants insert-only access to the audit table and keeps ownership with the migration role.
 4. Deploy the backend and the matching Vite build together. Verify an administrator can load Admin Settings, create teams, select role defaults and save employee overrides. Check the resulting lists and exports using representative active sessions.
 
 Run from vivid_backend against staging with an explicitly selected database.
@@ -17,6 +17,7 @@ psql -X -v ON_ERROR_STOP=1 "$STAGING_DATABASE_URL" -f migrations/034_team_member
 psql -X -v ON_ERROR_STOP=1 "$STAGING_DATABASE_URL" -f migrations/035_access_control_grants.sql
 psql -X -v ON_ERROR_STOP=1 "$STAGING_DATABASE_URL" -f migrations/036_custom_access_roles.sql
 psql -X -v ON_ERROR_STOP=1 "$STAGING_DATABASE_URL" -f migrations/037_role_departments.sql
+psql -X -v ON_ERROR_STOP=1 "$STAGING_DATABASE_URL" -f migrations/038_estimation_access.sql
 ```
 
 Review unresolved ownership after migration.
@@ -85,9 +86,23 @@ In Masters → Role defaults choose Create role, enter a unique name and select 
 | Department | Workflow | Configurable access |
 | --- | --- | --- |
 | Sales | Sales Engineer | View and assign leads and tasks |
-| Estimation | Estimation Engineer | View requests and assign engineers |
-| Presales | Presales | Both sets of controls |
+| Estimation | Estimation Engineer | View requests, assign engineers, view frontsheets and reports |
+| Presales | Presales | Sales controls, estimation requests and assignment |
 
 Migration 037 preserves existing roles. Estimation visibility for new roles follows the assigned engineer for Estimation and the sales owner for Presales. All includes records without an owner. Assignment requires a visible request and an active estimation engineer or manager in scope. Presales users cannot assign estimation work to themselves. Preparation, approvals and sales actions retain their workflow checks. Overrides apply only to keys supported by the current role.
 
 Migration 036 adds access_roles and a nullable users.access_role. The original users.role continues to drive workflow checks. The database enforces the workflow and custom role pairing. Existing individual overrides take priority. Switching to a built-in role clears the custom role assignment. The migration grants SELECT and INSERT on access_roles to vivid if present. Use equivalent grants for a different deployment account. Before rolling back the backend, restrict access for users with custom roles because old versions use the base workflow's defaults.
+
+## Estimation access
+
+Migration 038 adds these built-in defaults in Masters → Role defaults. User access supports individual overrides.
+
+| Role | Requests | Assignment targets | Frontsheets and PDFs | Reports |
+| --- | --- | --- | --- | --- |
+| Estimation Head | All | All | All | All |
+| Estimation Manager | All | All | None | None |
+| Estimation Engineer | Self | None | None | None |
+
+Frontsheets and reports are limited to visible requests, then filtered by assigned engineer. Team includes the user and members of active teams they manage. Engineers do not see pending sales revision requests until review. Frontsheet access now also governs PDF downloads previously available to contributors. Only the Head and Admin can finalize a frontsheet. Admin retains the optional approval decision.
+
+Reports are calculated in the browser from visible records. The Reports setting controls the page and which records feed its exports. The underlying estimation queue and standalone Quotations page retain their own access rules.

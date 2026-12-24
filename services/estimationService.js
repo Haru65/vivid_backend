@@ -158,9 +158,9 @@ function requestQuery(where = '', order = `ORDER BY CASE l.sales_approval_status
     WHEN 'Vivid Approved' THEN 1
     WHEN 'OEM Approved' THEN 2
     ELSE 3
-  END, er.updated_at DESC, er.id DESC`) {
+  END, er.updated_at DESC, er.id DESC`, fields = []) {
   return `
-    SELECT ${SELECT_REQUEST}
+    SELECT ${[SELECT_REQUEST, ...fields].join(', ')}
     FROM estimation_requests er
     JOIN leads l ON l.id = er.lead_id
     LEFT JOIN quotations q ON q.id = er.quotation_id
@@ -189,6 +189,9 @@ function canViewRequest(user, request) {
 }
 
 function scopeRequestForPoAccess(request, user) {
+  if (request.can_view_frontsheet === false) {
+    return Object.fromEntries(Object.entries(request).filter(([key]) => !key.startsWith('po_') && key !== 'customer_po_number'));
+  }
   if (ESTIMATION_ROLES.has(user?.role)) return request;
   return {
     ...request,
@@ -219,12 +222,24 @@ function scopePoSheetForUser(sheet, user) {
 
 function estimationFilter(user, actor) {
   const owner = user.role === 'presales' ? 'er.sales_owner_id' : 'er.assigned_engineer_id';
-  return access.ownerFilter(user, 'estimation.read', owner, actor);
+  const filter = access.ownerFilter(user, 'estimation.read', owner, actor);
+  return user.role === 'estimation_engineer' && !user.access_role
+    ? `(${filter} AND er.status <> 'revision_requested_by_sales')` : filter;
+}
+
+function scopedRequestQuery(user, actor, where) {
+  const fields = ['frontsheet', 'reports'].filter(name => user.permissions?.[name + '.read'])
+    .map(name => `COALESCE(${access.ownerFilter(user, name + '.read', 'er.assigned_engineer_id', actor)}, FALSE) AS can_view_${name}`);
+  return requestQuery(where, undefined, fields);
+}
+
+function requireFrontsheet(request) {
+  if (request.can_view_frontsheet === false) throw access.denied();
 }
 
 async function getVisibleRequest(id, user, client = pool) {
   if (!user.permissions?.['estimation.read']) return getRequest(id, user, client);
-  const result = await client.query(requestQuery(
+  const result = await client.query(scopedRequestQuery(user, '$2',
     `WHERE er.id=$1 AND $2::bigint IS NOT NULL AND ${estimationFilter(user, '$2')}`), [id, user.id]);
   if (!result.rows.length) throw appError('Estimation request not found.', 404);
   return scopeRequestForPoAccess(result.rows[0], user);
@@ -232,7 +247,7 @@ async function getVisibleRequest(id, user, client = pool) {
 
 // Sales actions continue to require visibility of the underlying lead.
 async function getRequest(id, user, client = pool) {
-  if (user.role === 'estimation_engineer' && user.permissions?.['estimation.read']) {
+  if (access.estimationRoles.includes(user.role) && user.permissions?.['estimation.read']) {
     return getVisibleRequest(id, user, client);
   }
   const result = access.roles.includes(user.role)
@@ -248,7 +263,7 @@ async function listEstimationRequests(user) {
   await backfillUploadedQuotationNumbers();
   let result;
   if (user.permissions?.['estimation.read']) {
-    result = await pool.query(requestQuery(`WHERE $1::bigint IS NOT NULL AND ${estimationFilter(user, '$1')}`), [user.id]);
+    result = await pool.query(scopedRequestQuery(user, '$1', `WHERE $1::bigint IS NOT NULL AND ${estimationFilter(user, '$1')}`), [user.id]);
   } else if (access.roles.includes(user.role)) {
     result = await pool.query(requestQuery(`WHERE $1::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', '$1')}`), [user.id]);
   } else if (['estimation_head', 'estimation_manager'].includes(user.role)) {
@@ -286,7 +301,7 @@ async function reorderTeamPriorities(data, user) {
     `SELECT id, assigned_engineer_id, assigned_engineer_name, sales_owner_id, sales_owner_name, requested_by_user_id, requested_by_name
      FROM estimation_requests
      WHERE id = ANY($1::int[]) AND $2::bigint IS NOT NULL
-       AND ${team === 'sales' ? `EXISTS (SELECT 1 FROM leads l WHERE l.id=estimation_requests.lead_id AND ${access.leadFilter(user, 'l', '$2')})` : 'TRUE'}`,
+       AND ${team === 'sales' ? `EXISTS (SELECT 1 FROM leads l WHERE l.id=estimation_requests.lead_id AND ${access.leadFilter(user, 'l', '$2')})` : user.permissions?.['estimation.read'] ? access.ownerFilter(user, 'estimation.read', 'assigned_engineer_id', '$2') : 'TRUE'}`,
     [requestIds, user.id],
   );
   const belongsToEngineer = (request) => team === 'estimation'
@@ -561,7 +576,7 @@ async function assignRequest(id, data, user) {
     link_type: 'estimation_request',
     link_id: request.id,
   });
-  if (scoped && user.role === 'estimation_engineer' && access.scope(user, 'estimation.read') !== 'ALL') {
+  if (scoped && access.estimationRoles.includes(user.role) && access.scope(user, 'estimation.read') !== 'ALL') {
     // Reassigning a request can remove it from the allocator's visible queue.
     try { return await getVisibleRequest(id, user); }
     catch (error) { if (error.statusCode === 404) return { id: request.id }; throw error; }
@@ -1120,6 +1135,7 @@ async function reviewSalesRevision(id, data, user) {
     if (decision === 'approve') {
       engineerId = Number(data?.engineer_id || request.assigned_engineer_id);
       if (!Number.isInteger(engineerId) || engineerId <= 0) throw appError('Select an estimation engineer for this revision.');
+      if (user.permissions?.['estimation.assign']) await access.target(user, 'estimation.assign', engineerId, client);
       const engineer = await client.query(
         `SELECT id, first_name, last_name FROM users
          WHERE id = $1 AND is_active = TRUE AND role IN ('estimation_manager', 'estimation_engineer')`,
@@ -1326,8 +1342,9 @@ async function deleteEstimationRequest(id, user) {
        JOIN leads l ON l.id = er.lead_id
        LEFT JOIN quotations q ON q.id = er.quotation_id
        WHERE er.id = $1
+       ${user.permissions?.['estimation.read'] ? `AND $2::bigint IS NOT NULL AND ${estimationFilter(user, '$2')}` : ''}
        FOR UPDATE OF er`,
-      [id],
+      user.permissions?.['estimation.read'] ? [id, user.id] : [id],
     );
     const request = result.rows[0];
     if (!request) throw appError('Estimation request not found.', 404);
@@ -1479,6 +1496,7 @@ async function upsertPoSheet(id, user, salesData = {}) {
 async function savePoEstimation(id, data, user) {
   requireEstimationHead(user);
   const request = await getRequest(id, user);
+  requireFrontsheet(request);
   if (!request.po_closure_sheet_id) throw appError('Sales must submit PO sheet first.');
   if (request.status !== 'po_submitted_to_estimation') throw appError('Frontsheet can be finalized only after Sales submits it to Estimation.');
 
@@ -1639,6 +1657,7 @@ async function declinePoSheet(id, data, user) {
 
 async function getPoSheet(id, user) {
   const request = await getRequest(id, user);
+  requireFrontsheet(request);
   if (!request.po_closure_sheet_id) throw appError('PO sheet not found.', 404);
   const result = await pool.query(`SELECT * FROM po_closure_sheets WHERE id = $1`, [request.po_closure_sheet_id]);
   return scopePoSheetForUser(result.rows[0], user);
@@ -1988,6 +2007,7 @@ async function buildPoFrontSheetPdf(request, sheet, options = {}) {
 async function generatePoSheetPdf(id, user) {
   requireEstimation(user);
   const request = await getRequest(id, user);
+  requireFrontsheet(request);
   const sheet = await getPoSheet(id, user);
   const poNumber = sheet.sales_data?.po_number || autoPoNumber(request);
   return {

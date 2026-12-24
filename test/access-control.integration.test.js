@@ -190,6 +190,15 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   const departments = fs.readFileSync(path.join(__dirname, '../migrations/037_role_departments.sql'), 'utf8');
   await pool.query(departments);
   await pool.query(departments);
+  assert.equal((await api(1,'/access')).estimationReady,false);
+  const estimationAccess = fs.readFileSync(path.join(__dirname, '../migrations/038_estimation_access.sql'), 'utf8');
+  await pool.query(estimationAccess);
+  await pool.query(estimationAccess);
+  const settings = await api(1,'/access');
+  for (const role of ['estimation_head','estimation_manager','estimation_engineer']) {
+    assert.ok(settings.roles.includes(role));
+    assert.equal(settings.defaults.filter(row => row.role === role).length,4);
+  }
   await api(1,'/access/roles',400,'POST',roleInput);
   const createRole = (department, permissions, status = 201) =>
     api(1,'/access/roles',status,'POST',{name:department+' coordinator', department, permissions});
@@ -219,4 +228,30 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   await api(4,url,404);
   await grant('user/4',{'estimation.read':null});
   await api(4,url);
+  await api(1,'/auth/users/4',200,'PUT',{role:'estimation_engineer'});
+  assert.equal((await api(4,'/access/me'))['estimation.read'].scope,'SELF');
+  assert.equal((await api(4,url)).can_view_frontsheet,false);
+  await api(4,url+'/po',403);
+  await api(4,url+'/po/pdf',403);
+  await grant('role/estimation_engineer',{'frontsheet.read':'SELF','reports.read':'SELF'});
+  await pool.query(estimationAccess);
+  const own = await api(4,url);
+  assert.equal(own.can_view_frontsheet,true);
+  assert.equal(own.can_view_reports,true);
+  await api(1,'/auth/users/5',200,'PUT',{role:'estimation_head'});
+  assert.equal((await api(5,url)).can_view_frontsheet,true);
+  await grant('user/5',{'frontsheet.read':'NONE','reports.read':'SELF','estimation.assign':'NONE'});
+  const limited = await api(5,url);
+  assert.equal(limited.can_view_reports,false);
+  assert.equal(limited.can_view_frontsheet,false);
+  assert.ok(!('po_sales_data' in limited));
+  await api(5,url+'/po/estimation',403,'POST',{});
+  await api(5,url+'/assign',403,'POST',{engineer_id:4});
+  await api(1,'/access/teams',200,'POST',{name:'Estimators',department:'Estimation',manager_id:5,members:[4],is_active:true});
+  await grant('user/5',{'frontsheet.read':'TEAM','reports.read':'TEAM'});
+  const teamRequest = await api(5,url);
+  assert.equal(teamRequest.can_view_frontsheet,true);
+  assert.equal(teamRequest.can_view_reports,true);
+  await grant('user/5',{'estimation.read':'NONE'});
+  await api(5,url,404);
 });
