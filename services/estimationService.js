@@ -1722,6 +1722,18 @@ function safePdfFilename(value) {
   return pdfText(value, 'PO').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'PO';
 }
 
+function frontsheetContacts(request, sales = {}) {
+  const primary = request.contact_person_name?.trim() || '';
+  const phoneEmail = [request.contact_person_phone, request.contact_person_email]
+    .map((value) => String(value ?? '').trim()).filter(Boolean).join(' / ');
+  const commercial = sales.comm_contact?.trim();
+  // Older sheets copied the primary name into both contact fields.
+  return {
+    tech_contact: sales.tech_contact?.trim() || primary,
+    comm_contact: commercial && commercial !== primary ? commercial : phoneEmail,
+  };
+}
+
 async function buildPoFrontSheetPdf(request, sheet, options = {}) {
   const sales = sheet.sales_data || {};
   const est = sheet.estimation_data || {};
@@ -1874,14 +1886,15 @@ async function buildPoFrontSheetPdf(request, sheet, options = {}) {
   band('FOR SALES USE ONLY', 14, salesBand, 7.5);
 
   const poNumber = sales.po_number || autoPoNumber(request);
+  const contacts = frontsheetContacts(request, sales);
   const projectRows = [
     ['CLIENT NAME', sales.client_name || request.company_name],
     ['PROJECT NAME', request.project_name?.trim() || (sales.project_name?.trim() !== request.enquiry_product?.trim() ? sales.project_name : '')],
     ['SITE LOCATION', sales.site_location?.trim() || request.site_location?.trim() || ''],
     ['QUOTATION REF NO', sales.quotation_ref || request.quotation_number],
     ['PO/LOI NO & DATE', `${poNumber} Dated ${documentDate}`],
-    ['CUSTOMER CONTACT DETAILS (TECH)', sales.tech_contact || ''],
-    ['CUSTOMER CONTACT DETAILS (COMM)', sales.comm_contact || ''],
+    ['CUSTOMER CONTACT DETAILS (TECH)', contacts.tech_contact],
+    ['COMMERCIAL CONTACT (PHONE NUMBER / EMAIL)', contacts.comm_contact],
     ['CONSULTANT', sales.consultant || request.consultant || 'NA'],
     ['BASIC VALUE (Without GST)', poAmount(sales.basic_value || request.quotation_total, 'Rs. 0')],
   ];
