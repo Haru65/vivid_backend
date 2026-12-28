@@ -146,7 +146,7 @@ router.get('/:id/po/pdf', async (req, res) => {
     res.setHeader('Expires', '0');
     res.setHeader('X-PO-Template-Version', 'neosol-v1');
     res.send(Buffer.from(pdf));
-  } catch (error) { handleError(res, 'Unable to generate PO sheet PDF', error); }
+  } catch (error) { handleError(res, 'Unable to generate Front sheet PDF', error); }
 });
 
 router.post('/:id/assign', async (req, res) => {

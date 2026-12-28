@@ -1876,17 +1876,17 @@ async function buildPoFrontSheetPdf(request, sheet, options = {}) {
   const poNumber = sales.po_number || autoPoNumber(request);
   const projectRows = [
     ['CLIENT NAME', sales.client_name || request.company_name],
-    ['PROJECT NAME', sales.project_name || request.enquiry_product],
-    ['SITE LOCATION', sales.site_location || request.site_location],
+    ['PROJECT NAME', request.project_name?.trim() || (sales.project_name?.trim() !== request.enquiry_product?.trim() ? sales.project_name : '')],
+    ['SITE LOCATION', sales.site_location?.trim() || request.site_location?.trim() || ''],
     ['QUOTATION REF NO', sales.quotation_ref || request.quotation_number],
     ['PO/LOI NO & DATE', `${poNumber} Dated ${documentDate}`],
-    ['CUSTOMER CONTACT DETAILS (TECH)', sales.tech_contact || request.contact_person_name],
-    ['CUSTOMER CONTACT DETAILS (COMM)', sales.comm_contact || request.contact_person_name],
+    ['CUSTOMER CONTACT DETAILS (TECH)', sales.tech_contact || ''],
+    ['CUSTOMER CONTACT DETAILS (COMM)', sales.comm_contact || ''],
     ['CONSULTANT', sales.consultant || request.consultant || 'NA'],
     ['BASIC VALUE (Without GST)', poAmount(sales.basic_value || request.quotation_total, 'Rs. 0')],
   ];
   projectRows.forEach(([label, value], index) => row(
-    [String(index + 1), label, value || '-'],
+    [String(index + 1), label, value ?? '-'],
     [18, 148, 366],
     10.8,
     [{ font: bold, size: 5.7, align: 'center' }, { font: bold, size: 5.7 }, { font: bold, size: 5.8, fill: salesFill }],
