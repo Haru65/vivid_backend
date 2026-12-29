@@ -36,7 +36,6 @@ async function createLeadSchema() {
       enquiry_notes TEXT,
       industry_type VARCHAR(100),
       quotation VARCHAR(255),
-      lead_source VARCHAR(255) NOT NULL,
       lead_status VARCHAR(50) NOT NULL,
       loss_reason VARCHAR(255),
       hold_reason TEXT,
@@ -138,9 +137,9 @@ async function createLeadActivitySchema() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS lead_activities (
       id SERIAL PRIMARY KEY,
-      lead_id INTEGER NOT NULL,
+      lead_id INTEGER,
       activity_type VARCHAR(20) NOT NULL DEFAULT 'note'
-        CHECK (activity_type IN ('note', 'call', 'whatsapp', 'system', 'email', 'meeting', 'negotiation', 'approval_requested', 'approval')),
+        CHECK (activity_type IN ('note', 'call', 'whatsapp', 'system', 'email', 'meeting', 'negotiation', 'approval_requested', 'approval', 'customer_created')),
       content TEXT NOT NULL,
       actor_name VARCHAR(255) NOT NULL,
       actor_user_id BIGINT,
@@ -170,13 +169,13 @@ async function createLeadActivitySchema() {
 
   await pool.query(`
     ALTER TABLE lead_activities
-    DROP CONSTRAINT IF EXISTS lead_activities_activity_type_check;
-  `);
-
-  await pool.query(`
-    ALTER TABLE lead_activities
-    ADD CONSTRAINT lead_activities_activity_type_check
-    CHECK (activity_type IN ('note', 'call', 'whatsapp', 'system', 'email', 'meeting', 'negotiation', 'approval_requested', 'approval'));
+      ALTER COLUMN lead_id DROP NOT NULL,
+      DROP CONSTRAINT IF EXISTS lead_activities_activity_type_check,
+      DROP CONSTRAINT IF EXISTS lead_activities_target_check,
+      ADD CONSTRAINT lead_activities_activity_type_check
+        CHECK (activity_type IN ('note', 'call', 'whatsapp', 'system', 'email', 'meeting', 'negotiation', 'approval_requested', 'approval', 'customer_created')),
+      ADD CONSTRAINT lead_activities_target_check
+        CHECK (lead_id IS NOT NULL OR (activity_type = 'customer_created' AND metadata->>'customer_id' IS NOT NULL));
   `);
 
   await pool.query(`

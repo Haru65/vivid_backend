@@ -34,11 +34,9 @@ async function updateProfile(req, res) {
       throw profileError('You can only update your own profile.', 403);
     }
 
-    const { firstName, lastName } = normalizeName(req.body.name);
-    const email = normalizeEmail(req.body.email);
-    const phone = normalizePhone(req.body.phone);
     const newPassword = String(req.body.password || '');
     let passwordHash = null;
+    let previousHash = null;
 
     if (newPassword) {
       const currentPassword = String(req.body.current_password || '');
@@ -50,11 +48,24 @@ async function updateProfile(req, res) {
       const existingUser = existingResult.rows[0];
       if (!existingUser) throw profileError('User profile not found.', 404);
       if (!verifyPassword(currentPassword, existingUser.password_hash)) {
-        throw profileError('Current password is incorrect.', 401);
+        throw profileError('Current password is incorrect.');
       }
+      previousHash = existingUser.password_hash;
       passwordHash = hashPassword(newPassword);
+      if (req.body.name === undefined && req.body.email === undefined && req.body.phone === undefined) {
+        const changed = await pool.query(
+          `UPDATE users SET password_hash = $1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $2 AND is_active = TRUE AND password_hash = $3 RETURNING id`,
+          [passwordHash, req.user.id, previousHash],
+        );
+        if (!changed.rows.length) throw profileError('Account changed. Please try again.', 409);
+        return res.json({ id: changed.rows[0].id });
+      }
     }
 
+    const { firstName, lastName } = normalizeName(req.body.name);
+    const email = normalizeEmail(req.body.email);
+    const phone = normalizePhone(req.body.phone);
     const result = await pool.query(
       `UPDATE users
        SET first_name = $1,
@@ -63,10 +74,10 @@ async function updateProfile(req, res) {
            phone = $4,
            password_hash = COALESCE($5, password_hash),
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = $6 AND is_active = TRUE
+       WHERE id = $6 AND is_active = TRUE AND ($7::text IS NULL OR password_hash = $7)
        RETURNING id, first_name, last_name, email, phone, role, department,
                  designation, employee_code, is_active, manager_id, created_at, updated_at`,
-      [firstName, lastName, email, phone, passwordHash, req.user.id],
+      [firstName, lastName, email, phone, passwordHash, req.user.id, previousHash],
     );
 
     const user = result.rows[0];
@@ -78,8 +89,8 @@ async function updateProfile(req, res) {
       phone: user.phone || '',
     });
   } catch (error) {
-    console.error('Error updating profile:', error);
     const status = error.statusCode || (error.code === '23505' ? 409 : 500);
+    if (status >= 500) console.error('Error updating profile:', error);
     const message = error.statusCode
       ? error.message
       : error.code === '23505'

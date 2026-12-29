@@ -28,7 +28,7 @@ test('PostgreSQL: submission, Estimation Head approval, logs, notification targe
         sales_approval_status TEXT, priority TEXT, customer_id INTEGER, segment TEXT, site_location TEXT,
         billing_state TEXT, billing_district TEXT, billing_city TEXT, billing_pincode TEXT, precise_location TEXT,
         consultant TEXT, enquiry_product TEXT, enquiry_notes TEXT, industry_type TEXT, quotation TEXT,
-        lead_source TEXT, lead_status TEXT, loss_reason TEXT, requirements_summary TEXT, assigned_to TEXT,
+        lead_status TEXT, loss_reason TEXT, requirements_summary TEXT, assigned_to TEXT,
         sales_owner_id BIGINT, current_assignee_id BIGINT, raw_data JSONB,
         created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
       );
@@ -46,9 +46,9 @@ test('PostgreSQL: submission, Estimation Head approval, logs, notification targe
         title TEXT, body TEXT, category TEXT, link_type TEXT, link_id INTEGER, metadata JSONB,
         read_at TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP);
       INSERT INTO leads (id, company_name, project_name, contact_person_name, contact_person_email, contact_person_phone,
-        enquiry_date, enquiry_state, sales_approval_status, priority, customer_id, lead_source, lead_status, assigned_to, sales_owner_id)
+        enquiry_date, enquiry_state, sales_approval_status, priority, customer_id, lead_status, assigned_to, sales_owner_id)
         VALUES (7, 'Acme', 'Original project', 'Customer', 'customer@example.com', '9876543210', '2026-10-26',
-          'Purchase', 'Vivid Not Approved', 'Medium', 10, 'Website', 'New', 'Sales Engineer', 1);
+          'Purchase', 'Vivid Not Approved', 'Medium', 10, 'New', 'Sales Engineer', 1);
       INSERT INTO customers (id, company_name) VALUES (10, 'Acme');
       INSERT INTO estimation_requests (id, lead_id, status, assigned_engineer_id, estimation_head_id)
         VALUES (8, 7, 'assigned', 4, 3);

@@ -1,6 +1,7 @@
 const express = require('express');
 const {
   retrieveQuotations,
+  enrichedQuotation,
   createQuotation,
   createQuotationRevision,
   updateQuotation,
@@ -36,6 +37,17 @@ router.get('/', async (req, res) => {
     res.json(await retrieveQuotations(currentUser(req)));
   } catch (error) {
     handleError(res, 'Unable to retrieve quotations', error);
+  }
+});
+
+router.get('/:id', async (req, res) => {
+  if (!/^[1-9]\d*$/.test(req.params.id)) return res.sendStatus(404);
+  try {
+    const quotation = await enrichedQuotation(req.params.id, currentUser(req));
+    if (!quotation) return res.status(404).json({ error: 'Quotation not found.' });
+    res.json(quotation);
+  } catch (error) {
+    handleError(res, 'Unable to retrieve quotation', error);
   }
 });
 

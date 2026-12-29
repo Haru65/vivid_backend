@@ -14,6 +14,7 @@ const {
   getPoSheet,
   getVisibleRequest,
   listEstimationRequests,
+  listAdditionalPerformance,
   markClientApproved,
   requestRevision,
   reorderTeamPriorities,
@@ -47,7 +48,12 @@ function handleError(res, message, error) {
 
 router.get('/', async (req, res) => {
   try {
-    res.json(await listEstimationRequests(currentUser(req)));
+    const user = currentUser(req);
+    const requests = await listEstimationRequests(user);
+    if (user.role === 'sales_head' && req.query.performance === '1') {
+      return res.json({ requests, additionalPerformance: await listAdditionalPerformance(user) });
+    }
+    res.json(requests);
   } catch (error) {
     handleError(res, 'Unable to retrieve estimation requests', error);
   }

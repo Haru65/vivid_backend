@@ -188,11 +188,15 @@ function canViewRequest(user, request) {
   return false;
 }
 
+function canReadFullFrontsheet(user) {
+  return user?.role === 'sales_head' || ESTIMATION_ROLES.has(user?.role);
+}
+
 function scopeRequestForPoAccess(request, user) {
   if (request.can_view_frontsheet === false) {
     return Object.fromEntries(Object.entries(request).filter(([key]) => !key.startsWith('po_') && key !== 'customer_po_number'));
   }
-  if (ESTIMATION_ROLES.has(user?.role)) return request;
+  if (canReadFullFrontsheet(user)) return request;
   return {
     ...request,
     po_estimation_data: null,
@@ -202,7 +206,7 @@ function scopeRequestForPoAccess(request, user) {
 }
 
 function scopePoSheetForUser(sheet, user) {
-  if (ESTIMATION_ROLES.has(user?.role)) return sheet;
+  if (canReadFullFrontsheet(user)) return sheet;
   return {
     ...sheet,
     estimation_data: null,
@@ -265,7 +269,10 @@ async function listEstimationRequests(user) {
   if (user.permissions?.['estimation.read']) {
     result = await pool.query(scopedRequestQuery(user, '$1', `WHERE $1::bigint IS NOT NULL AND ${estimationFilter(user, '$1')}`), [user.id]);
   } else if (access.roles.includes(user.role)) {
-    result = await pool.query(requestQuery(`WHERE $1::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', '$1')}`), [user.id]);
+    const fields = user.role === 'sales_head'
+      ? [`COALESCE(${access.salesPerformanceFilter('l', '$1')}, FALSE) AS in_sales_team`]
+      : [];
+    result = await pool.query(requestQuery(`WHERE $1::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', '$1')}`, undefined, fields), [user.id]);
   } else if (['estimation_head', 'estimation_manager'].includes(user.role)) {
     result = await pool.query(requestQuery());
   } else if (ASSIGNED_ESTIMATION_ROLES.has(user?.role)) {
@@ -274,6 +281,23 @@ async function listEstimationRequests(user) {
     result = await pool.query(requestQuery('WHERE er.requested_by_name = $1 OR er.sales_owner_name = $1 OR er.sales_owner_id = $2'), [actorName(user), user?.id || null]);
   }
   return result.rows.map((request) => scopeRequestForPoAccess(request, user));
+}
+
+// Supplement the matrix without granting access to other teams' lead records.
+async function listAdditionalPerformance(user) {
+  if (user.role !== 'sales_head') throw access.denied();
+  if (access.scope(user, 'leads.read') === 'ALL') return [];
+  const result = await pool.query(
+    `SELECT DISTINCT ON (er.lead_id)
+       er.status, er.submitted_at, er.assigned_engineer_id, er.assigned_engineer_name,
+       er.sales_owner_id, er.sales_owner_name, er.requested_by_user_id, er.requested_by_name
+     FROM estimation_requests er JOIN leads l ON l.id = er.lead_id
+     WHERE $1::bigint IS NOT NULL AND LEFT(er.status, 3) <> 'po_'
+       AND NOT COALESCE(${access.leadFilter(user, 'l', '$1')}, FALSE)
+     ORDER BY er.lead_id, er.updated_at DESC, er.id DESC`,
+    [user.id],
+  );
+  return result.rows;
 }
 
 async function reorderTeamPriorities(data, user) {
@@ -301,7 +325,7 @@ async function reorderTeamPriorities(data, user) {
     `SELECT id, assigned_engineer_id, assigned_engineer_name, sales_owner_id, sales_owner_name, requested_by_user_id, requested_by_name
      FROM estimation_requests
      WHERE id = ANY($1::int[]) AND $2::bigint IS NOT NULL
-       AND ${team === 'sales' ? `EXISTS (SELECT 1 FROM leads l WHERE l.id=estimation_requests.lead_id AND ${access.leadFilter(user, 'l', '$2')})` : user.permissions?.['estimation.read'] ? access.ownerFilter(user, 'estimation.read', 'assigned_engineer_id', '$2') : 'TRUE'}`,
+       AND ${team === 'sales' ? `EXISTS (SELECT 1 FROM leads l WHERE l.id=estimation_requests.lead_id AND ${access.leadFilter(user, 'l', '$2')} AND ${user.role === 'sales_head' ? access.salesPerformanceFilter('l', '$2') : 'TRUE'})` : user.permissions?.['estimation.read'] ? access.ownerFilter(user, 'estimation.read', 'assigned_engineer_id', '$2') : 'TRUE'}`,
     [requestIds, user.id],
   );
   const belongsToEngineer = (request) => team === 'estimation'
@@ -326,48 +350,47 @@ async function reorderTeamPriorities(data, user) {
 }
 
 async function updateEnquiryState(id, data, user) {
-  const request = await getRequest(id, user);
-  if (ASSIGNED_ESTIMATION_ROLES.has(user?.role)
-    && String(request.assigned_engineer_id || '') !== String(user?.id || '')) {
-    throw appError('You can update only enquiries assigned to you.', 403);
+  if (user?.role !== 'estimation_head') {
+    throw appError('Only the Estimation Head can change the enquiry type here.', 403);
   }
+  const request = await getRequest(id, user);
+  const note = text(typeof data?.note === 'string' ? data.note : '', 'Change note', 1000, true);
   const enquiryState = text(data.enquiry_state, 'Enquiry state', 20, true);
   if (!['Purchase', 'Tender', 'Budget'].includes(enquiryState)) {
     throw appError('Enquiry state must be Purchase, Tender, or Budget.');
   }
   if (request.enquiry_state === enquiryState) return request;
 
-  if (user.role === 'sales_engineer') {
-    const { retrieveLead, updateLead } = require('../controller/leads');
-    const { leadSnapshot } = require('./leadChangeService');
-    const lead = await retrieveLead(request.lead_id, user);
-    return updateLead(request.lead_id, { ...leadSnapshot(lead), enquiry_state: enquiryState, change_reviewers: data.change_reviewers }, user);
+  const previous = request.enquiry_state || 'Purchase';
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query(
+      `UPDATE leads SET enquiry_state = $1 WHERE id = $2 AND enquiry_state IS NOT DISTINCT FROM $3`,
+      [enquiryState, request.lead_id, request.enquiry_state],
+    );
+    if (!result.rowCount) throw appError('The enquiry changed. Refresh and try again.', 409);
+    await client.query('UPDATE estimation_requests SET updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id]);
+    const activity = await logLeadActivity(request.lead_id, {
+      activity_type: 'system',
+      content: `Enquiry state changed from ${previous} to ${enquiryState}. Note: ${note}`,
+    }, user, client);
+    if (!activity) throw appError('Unable to save the change note.', 500);
+    await notifyLeadClassificationChange({
+      leadId: request.lead_id,
+      companyName: request.company_name,
+      projectName: request.project_name,
+      previousClassification: previous,
+      nextClassification: enquiryState,
+      changedBy: user,
+    }, client);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
-
-  await pool.query(
-    `UPDATE leads
-     SET enquiry_state = $1
-     WHERE id = $2`,
-    [enquiryState, request.lead_id],
-  );
-  await pool.query(
-    `UPDATE estimation_requests
-     SET updated_at = CURRENT_TIMESTAMP
-     WHERE id = $1`,
-    [id],
-  );
-  await logLeadActivity(request.lead_id, {
-    activity_type: 'system',
-    content: `Enquiry state changed from ${request.enquiry_state || 'Purchase'} to ${enquiryState}`,
-  }, user);
-  await notifyLeadClassificationChange({
-    leadId: request.lead_id,
-    companyName: request.company_name,
-    projectName: request.project_name,
-    previousClassification: request.enquiry_state || 'Purchase',
-    nextClassification: enquiryState,
-    changedBy: user,
-  });
   return getRequest(id, user);
 }
 
@@ -1423,6 +1446,23 @@ async function deleteEstimationRequest(id, user) {
   }
 }
 
+function poSalesData(input) {
+  const data = { ...jsonObject(input, 'PO sales data') };
+  if (data.commissioning_support === 'No') data.commissioning_support_rs = '';
+  // Older frontsheets stored just an amount.
+  if (data.transportation_scope == null) return data;
+  if (!['', 'Customer Scope', 'Vivid Scope'].includes(data.transportation_scope)) {
+    throw appError('Invalid transportation scope.');
+  }
+  if (data.transportation_scope !== 'Vivid Scope') {
+    data.transportation = '';
+  } else if (data.transportation != null && data.transportation !== ''
+    && !/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(String(data.transportation))) {
+    throw appError('Enter a non-negative transportation amount with up to two decimal places.');
+  }
+  return data;
+}
+
 async function upsertPoSheet(id, user, salesData = {}) {
   requireSales(user);
   const request = await getRequest(id, user);
@@ -1430,7 +1470,7 @@ async function upsertPoSheet(id, user, salesData = {}) {
     throw appError('PO can be generated only after the quotation is sent to the client.');
   }
   if (!request.quotation_id && !request.uploaded_quote_id) throw appError('Quotation is required before PO generation.');
-  const data = jsonObject(salesData, 'PO sales data');
+  const data = poSalesData(salesData);
   const poNumber = text(data.po_number || data.po_ref || autoPoNumber(request), 'PO number', 100, true);
   data.po_number = poNumber;
   data.po_date = data.po_date || new Date().toISOString().slice(0, 10);
@@ -1502,8 +1542,13 @@ async function savePoEstimation(id, data, user) {
 
   const payload = jsonObject(data, 'Frontsheet data');
   const values = { ...jsonObject(payload.estimation_data || payload, 'PO estimation data') };
-  const revisedSalesData = payload.sales_data ? jsonObject(payload.sales_data, 'PO sales data') : null;
+  const revisedSalesData = payload.sales_data ? poSalesData(payload.sales_data) : null;
   const workflowAction = payload.workflow_action === 'request_approval' ? 'request_approval' : 'finalize';
+  if (values.estimator_name != null && typeof values.estimator_name !== 'string') {
+    throw appError('Estimation engineer name must be text.');
+  }
+  values.estimator_name = text(values.estimator_name, 'Estimation engineer name', 255, workflowAction === 'request_approval')
+    || request.po_estimation_data?.estimator_name || request.assigned_engineer_name || '';
   values.finalized_by = values.finalized_by || request.po_sales_submitted_by_name || request.sales_owner_name || actorName(user);
   values.hod_approval = actorName(user);
   delete values.workflow_action;
@@ -1925,9 +1970,10 @@ async function buildPoFrontSheetPdf(request, sheet, options = {}) {
     { sr: 'e.', label: 'PBG/Corporate Guarantee', guideline: 'YES / NO', value: sales.pbg_corporate_guarantee, height: 10.5 },
     { sr: '4', label: 'Delivery Time Committed', guideline: 'Standard 12 to 13 weeks FROM DRAWING APPROVAL', value: poUnit(sales.delivery_time, 'Weeks'), height: 13 },
     { sr: '5', label: 'Commissioning Support', guideline: 'For HT PO value above 12L and LT PO above 20 and within 100 Kms of Pune or Mumbai will be free supervision only; all other support is chargeable.', value: sales.commissioning_support, height: 26 },
-    { sr: '6', label: 'Commissioning Support in Rs.', guideline: 'If above criteria are not fulfilled mention the amount in Rs.', value: poAmount(sales.commissioning_support_rs, ''), height: 12 },
+    { sr: '6', label: 'Commissioning Support in Rs.', guideline: 'If above criteria are not fulfilled mention the amount in Rs.', value: sales.commissioning_support === 'No' ? 'Nil' : poAmount(sales.commissioning_support_rs, ''), height: 12 },
     { sr: '7', label: 'Taxes & Duties', guideline: '18% GST / 0.1% / Export / SEZ', value: poPercent(sales.taxes_duties, ''), height: 11 },
-    { sr: '8', label: 'Transportation', guideline: 'Customer Scope / Vivid Scope (Transportation Value in Rs. Considered)', value: poAmount(sales.transportation, ''), height: 13 },
+    { sr: '8', label: 'Transportation', guideline: 'Customer Scope / Vivid Scope (Transportation Value in Rs. Considered)', value: sales.transportation_scope === 'Customer Scope' ? 'Customer Scope'
+      : [sales.transportation_scope, poAmount(sales.transportation, '')].filter(Boolean).join(' - '), height: 13 },
     { sr: '9', label: 'Customer / Consultant Liaisoning', guideline: 'To be Considered in Rs.', value: poAmount(sales.liaisoning, ''), height: 11 },
     { sr: '10', label: 'Special Packing Charges if required', guideline: '', value: sales.packing_type, height: 11 },
     { sr: '11', label: 'Special Packing Charges', guideline: 'To be considered in Rs.', value: poAmount(sales.packing_charges, ''), height: 11 },
@@ -1943,6 +1989,10 @@ async function buildPoFrontSheetPdf(request, sheet, options = {}) {
 
   band('This colour cell to be filled manually by Estimation HOD', 13, estimationFill, 6.2);
   band('FOR ESTIMATION USE ONLY', 14, salesBand, 7.5);
+
+  row(['', 'Estimation Engineer', est.estimator_name || request.assigned_engineer_name || '-'],
+    [18, 148, 366], 12,
+    [{}, { font: bold, size: 5.8 }, { size: 5.8, fill: estimationFill }]);
 
   const estimationRows = [
     { sr: '1', label: 'PO VALUE (WITHOUT GST) SALES', value: poAmount(est.po_value || sales.basic_value || request.quotation_total) },
@@ -2018,7 +2068,7 @@ async function buildPoFrontSheetPdf(request, sheet, options = {}) {
 }
 
 async function generatePoSheetPdf(id, user) {
-  requireEstimation(user);
+  if (!canReadFullFrontsheet(user)) throw access.denied();
   const request = await getRequest(id, user);
   requireFrontsheet(request);
   const sheet = await getPoSheet(id, user);
@@ -2050,6 +2100,7 @@ module.exports = {
   getUploadedRequestQuotationPdf,
   getRequest,
   listEstimationRequests,
+  listAdditionalPerformance,
   markQuotationSent,
   requestRevision,
   reorderTeamPriorities,

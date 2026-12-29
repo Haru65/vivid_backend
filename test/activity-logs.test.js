@@ -38,14 +38,20 @@ test('Admin activity trail remains unrestricted', async () => {
 
 for (const role of ['admin', 'estimation_head', 'estimation_manager', 'sales_head']) {
   const memberRole = role === 'sales_head' ? 'sales_engineer' : 'estimation_engineer';
-  test(`${role} project trail includes all actors and event types for the authorized project`, async () => {
+  test(`${role} project trail includes permitted actors and event types for the authorized project`, async () => {
     const db = database({ memberRole });
     await listActivityLogs({ scope: 'team_dashboard', actor_id: '14', lead_id: '22' }, { id: 3, role, permissions: { 'leads.read': { scope: 'ALL' } } }, db);
     const activityQueries = db.calls.filter((call) => /FROM lead_activities/.test(call.sql));
     assert.equal(activityQueries.length, 4);
     for (const call of activityQueries) {
       assert.match(call.sql, /a\.lead_id = \$1/);
-      assert.doesNotMatch(call.sql, /a\.actor_user_id =|activity_type IN|u\.role =/);
+      assert.doesNotMatch(call.sql, /activity_type IN|u\.role =/);
+      if (role === 'sales_head') {
+        assert.match(call.sql, /u\.role IS DISTINCT FROM 'sales_head' OR a\.actor_user_id = \$2/);
+        assert.deepEqual(call.values.slice(0, 2), [22, 3]);
+      } else {
+        assert.doesNotMatch(call.sql, /a\.actor_user_id =/);
+      }
       assert.equal(call.values[0], 22);
     }
   });

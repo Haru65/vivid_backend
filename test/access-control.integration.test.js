@@ -25,8 +25,8 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
     INSERT INTO users(first_name,role,email,password_hash)
       SELECT 'Employee'||i, CASE WHEN i IN (2,6) THEN 'sales_head' ELSE 'sales_engineer' END,i||'@example.com','-' FROM generate_series(2,6) i;
     INSERT INTO customers(company_name,contact_person_name,contact_person_phone) VALUES ('Client','Contact','9999999999');
-    INSERT INTO leads(company_name,contact_person_name,contact_person_email,contact_person_phone,enquiry_date,lead_source,lead_status,sales_owner_id,assigned_to,customer_id)
-      SELECT 'Company'||id,'Contact',email,'9999999999',CURRENT_DATE,'Website','New',id,first_name,1 FROM users WHERE id BETWEEN 2 AND 5 ORDER BY id;
+    INSERT INTO leads(company_name,contact_person_name,contact_person_email,contact_person_phone,enquiry_date,lead_status,sales_owner_id,assigned_to,customer_id)
+      SELECT 'Company'||id,'Contact',email,'9999999999',CURRENT_DATE,'New',id,first_name,1 FROM users WHERE id BETWEEN 2 AND 5 ORDER BY id;
     INSERT INTO lead_activities(lead_id,content,actor_name) SELECT id,company_name,'Sales' FROM leads;
     INSERT INTO visit_tasks(customer_id,client_name,company_name,location,reason_for_visit,meeting_at,created_by_user_id,created_by_name,assigned_to_user_id,assigned_to_name)
       SELECT 1,'Contact',company_name,'City','Visit',now()+interval '1 day',2,'Employee2',sales_owner_id,assigned_to FROM leads WHERE sales_owner_id>2 ORDER BY id;
@@ -142,6 +142,26 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   assert.equal(log.total,3);
   assert.equal(log.items.length,1);
   assert.equal((await api(2,'/logs?q=Company5')).total,0);
+  const activityMigration = fs.readFileSync(path.join(__dirname, '../migrations/043_customer_creation_activity.sql'), 'utf8');
+  await pool.query(activityMigration);
+  const company = {
+    company_name: 'Future Visits Ltd', contact_person_name: 'Buyer', contact_person_email: 'buyer@example.com',
+    contact_person_phone: '9876543210', billing_address: 'Plot 12', country: 'India', state: 'Maharashtra',
+    district: 'Pune', city: 'Pune', pincode: '411001', segment: 'Industry', region: 'Pune',
+  };
+  const added = await api(3,'/customers/quick-create',201,'POST',company);
+  await api(3,'/customers/quick-create',409,'POST',company);
+  const addedLog = await api(2,'/logs?type=customer_created');
+  assert.equal(addedLog.total,1);
+  assert.equal(addedLog.items[0].company_name,company.company_name);
+  assert.equal(String(addedLog.items[0].actor_user_id),'3');
+  assert.equal(addedLog.items[0].metadata.customer_id,added.id);
+  assert.equal((await api(6,'/logs?type=customer_created')).total,0);
+  const linkedQuote = (await pool.query(`INSERT INTO quotations
+    (quotation_number,lead_id,company_name,billing_name,billing_address)
+    VALUES ('LINK-001',4,'Company5','Customer','Address') RETURNING id`)).rows[0];
+  assert.equal((await api(5,'/quotations/'+linkedQuote.id)).quotation_number,'LINK-001');
+  await api(2,'/quotations/'+linkedQuote.id,404);
   await api(2,'/leads/4/activities',404);
   await api(2,'/leads/4',404);
   await api(2,'/tasks/3',404);
@@ -252,6 +272,38 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   const teamRequest = await api(5,url);
   assert.equal(teamRequest.can_view_frontsheet,true);
   assert.equal(teamRequest.can_view_reports,true);
+  // Performance is cross-team, but private enquiry details still follow lead permissions.
+  await grant('user/2', { 'leads.read': 'ALL' });
+  await pool.query(`INSERT INTO estimation_requests(lead_id,requested_by_name,assigned_engineer_id)
+    VALUES(4,'Other team',4);
+    INSERT INTO lead_activities(lead_id,content,actor_user_id,actor_name)
+    VALUES (1,'Visible estimate',4,'Estimator'), (4,'Outside estimate',4,'Estimator'),
+           (1,'Other head activity',6,'Other head')`);
+  const matrix = await api(2,'/estimation');
+  assert.equal(matrix.find(row => row.lead_id === 1).in_sales_team,true);
+  assert.equal(matrix.find(row => row.lead_id === 4).in_sales_team,false);
+  const full = await api(2,'/estimation?performance=1');
+  assert.deepEqual(full.additionalPerformance, []);
+  await grant('user/2', { 'leads.read': 'TEAM' });
+  const scoped = await api(2,'/estimation?performance=1');
+  assert.ok(!scoped.requests.some(row => row.lead_id === 4));
+  assert.ok(scoped.additionalPerformance.some(row => Number(row.assigned_engineer_id) === 4));
+  assert.equal(scoped.requests.length + scoped.additionalPerformance.length, full.requests.length);
+  for (const row of scoped.additionalPerformance) {
+    for (const field of ['id', 'lead_id', 'company_name', 'project_name', 'quotation_total', 'contact_person_email']) {
+      assert.ok(!(field in row));
+    }
+  }
+  await grant('user/2', { 'leads.read': 'ALL' });
+  const trail = '/logs?scope=team_dashboard&team=estimation&actor_id=4';
+  const overview = await api(2,trail);
+  assert.ok(overview.items.some(row => row.content === 'Visible estimate'));
+  assert.ok(!overview.items.some(row => row.content === 'Outside estimate'));
+  assert.equal((await api(2,trail+'&lead_id=4')).total,0);
+  const project = await api(2,trail+'&lead_id=1');
+  assert.ok(project.items.some(row => row.content === 'Visible estimate'));
+  assert.ok(!project.items.some(row => row.content === 'Other head activity'));
+  await api(2,'/logs?scope=team_dashboard&team=sales&actor_id=6',403);
   await grant('user/5',{'estimation.read':'NONE'});
   await api(5,url,404);
 });

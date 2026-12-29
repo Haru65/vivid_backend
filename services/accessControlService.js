@@ -46,7 +46,11 @@ function requirePermission(key) {
 
 // All SQL expressions and placeholders are server constants. Values are bound by the caller.
 function ownerFilter(user, key, owner, actor) {
-  switch (scope(user, key)) {
+  return ownerScopeFilter(scope(user, key), owner, actor);
+}
+
+function ownerScopeFilter(readScope, owner, actor) {
+  switch (readScope) {
     case 'ALL': return 'TRUE';
     case 'SELF': return `(${owner} = ${actor})`;
     case 'TEAM': return `(${owner} = ${actor} OR EXISTS (
@@ -64,6 +68,11 @@ function leadOwner(alias) {
 
 function leadFilter(user, alias, actor) {
   return ownerFilter(user, 'leads.read', leadOwner(alias), actor);
+}
+
+// Dashboard performance stays team-scoped even when the wider Leads page is visible.
+function salesPerformanceFilter(alias, actor) {
+  return ownerScopeFilter('TEAM', leadOwner(alias), actor);
 }
 
 function taskFilter(user, alias, actor) {
@@ -106,4 +115,4 @@ async function audit(db, actor, entity, id, before, after) {
   [actor.id, entity, String(id), JSON.stringify(before), JSON.stringify(after)]);
 }
 
-module.exports = { estimationRoles, departmentKeys, permissionKeys, ownerFilter, roles, keys, scopes, loadPermissions, scope, requirePermission, leadOwner, leadFilter, taskFilter, assignable, target, audit, denied };
+module.exports = { estimationRoles, departmentKeys, permissionKeys, ownerFilter, roles, keys, scopes, loadPermissions, scope, requirePermission, leadOwner, leadFilter, salesPerformanceFilter, taskFilter, assignable, target, audit, denied };

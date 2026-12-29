@@ -13,7 +13,7 @@ function database(table) {
   };
 }
 
-const existing = { app_role: 'vivid', can_manage: false, can_read: true, can_insert: true, can_generate_id: true, indexed: true };
+const existing = { app_role: 'vivid', can_manage: false, can_read: true, can_insert: true, can_delete: true, can_generate_id: true, indexed: true };
 
 test('existing contacts table does not require index ownership at startup', async () => {
   for (const indexed of [true, false]) {

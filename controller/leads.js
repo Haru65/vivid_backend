@@ -27,7 +27,6 @@ const LEAD_COLUMNS = `
   enquiry_notes,
   industry_type,
   quotation,
-  lead_source,
   lead_status,
   NULLIF(to_jsonb(leads)->>'loss_reason', '') AS loss_reason,
   NULLIF(to_jsonb(leads)->>'hold_reason', '') AS hold_reason,
@@ -67,7 +66,6 @@ const LEAD_TABLE_COLUMNS = `
   l.enquiry_notes,
   l.industry_type,
   l.quotation,
-  l.lead_source,
   l.lead_status,
   NULLIF(to_jsonb(l)->>'loss_reason', '') AS loss_reason,
   NULLIF(to_jsonb(l)->>'hold_reason', '') AS hold_reason,
@@ -429,7 +427,6 @@ function leadUpdateActivities(previous, next) {
     ['enquiry_notes', 'enquiry notes'],
     ['industry_type', 'industry type'],
     ['quotation', 'quotation reference'],
-    ['lead_source', 'lead source'],
     ['loss_reason', 'loss reason'],
     ['requirements_summary', 'requirements summary'],
   ];
@@ -463,7 +460,6 @@ function leadValues(leadData) {
     text(leadData.enquiry_notes, 'Enquiry notes', 5000),
     text(leadData.industry_type, 'Industry type', 100),
     text(leadData.quotation, 'Quotation reference', 255),
-    text(leadData.lead_source, 'Lead source', 255, true),
     status,
     text(leadData.requirements_summary, 'Requirements summary', 5000),
     text(leadData.assigned_to, 'Assigned to', 255),
@@ -487,16 +483,6 @@ async function ensureLossReasonAllowed(status, lossReason) {
   const selected = String(lossReason || '').trim();
   if (!reasons.some((reason) => String(reason).trim().toLowerCase() === selected.toLowerCase())) {
     throw validationError('Select a loss reason configured in Masters.');
-  }
-}
-
-async function ensureLeadSourceAllowed(leadSource, existingLeadSource = null) {
-  const value = String(leadSource || '').trim();
-  if (existingLeadSource && value.toLowerCase() === String(existingLeadSource).trim().toLowerCase()) return;
-  const settings = await getMasterSettings();
-  const sources = Array.isArray(settings.lead_sources) ? settings.lead_sources : [];
-  if (!sources.some((source) => source.toLowerCase() === value.toLowerCase())) {
-    throw validationError('Select a lead source configured in Masters.');
   }
 }
 
@@ -853,14 +839,13 @@ async function createLead(leadData, user) {
     owner = await resolveSalesOwner(leadData, user, client);
     customer = await selectedCustomerForLead(client, leadData.customer_id);
     const ownedLeadData = leadDataForCustomer({ ...leadData, enquiry_date: leadData.enquiry_date || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }), assigned_to: owner.name }, customer);
-    await ensureLeadSourceAllowed(ownedLeadData.lead_source);
     await ensureLossReasonAllowed(ownedLeadData.lead_status, ownedLeadData.loss_reason);
     const values = leadValues(ownedLeadData);
-    await ensureUniqueProjectName(client, values[21]);
-    if (QUOTATION_REQUIRED_STATUSES.has(values[14])) {
-      throw validationError(`Create the lead and send a quotation before moving it to ${values[14]}.`);
+    await ensureUniqueProjectName(client, values[20]);
+    if (QUOTATION_REQUIRED_STATUSES.has(values[13])) {
+      throw validationError(`Create the lead and send a quotation before moving it to ${values[13]}.`);
     }
-    const insertValues = [...values.slice(0, 6), customer.id, ...values.slice(6, 17), owner.id, owner.id, ...values.slice(17)];
+    const insertValues = [...values.slice(0, 6), customer.id, ...values.slice(6, 16), owner.id, owner.id, ...values.slice(16)];
     const result = await client.query(
       `INSERT INTO leads (
         company_name,
@@ -877,7 +862,6 @@ async function createLead(leadData, user) {
         enquiry_notes,
         industry_type,
         quotation,
-        lead_source,
         lead_status,
         requirements_summary,
         assigned_to,
@@ -893,7 +877,7 @@ async function createLead(leadData, user) {
         billing_city,
         billing_pincode,
         precise_location
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
       RETURNING ${LEAD_COLUMNS}`,
       insertValues,
     );
@@ -979,33 +963,30 @@ async function updateLead(id, leadData, user, options = {}) {
     const ownedLeadData = options.approvedChangeId
       ? { ...leadData, assigned_to: owner.name }
       : leadDataForCustomer({ ...leadData, assigned_to: owner.name }, customer);
-    await ensureLeadSourceAllowed(ownedLeadData.lead_source, previous.lead_source);
     await ensureLossReasonAllowed(ownedLeadData.lead_status, ownedLeadData.loss_reason);
     let values = leadValues(ownedLeadData);
-    await ensureUniqueProjectName(client, values[21], id);
-    if (String(previous.lead_status || '') !== String(values[14] || '')) {
+    await ensureUniqueProjectName(client, values[20], id);
+    if (String(previous.lead_status || '') !== String(values[13] || '')) {
       await ensureLeadStatusAllowed({
         ...previous,
         quotation: values[12] || previous.quotation,
-      }, values[14]);
+      }, values[13]);
     }
     const protectedFieldsChanged = String(previous.enquiry_product || '') !== String(values[9] || '')
-      || String(previous.sales_approval_status || '') !== String(values[19] || '');
+      || String(previous.sales_approval_status || '') !== String(values[18] || '');
     if (protectedFieldsChanged && await leadChangesRequireApproval(client, id, user, options)) {
-      const { LEAD_EDIT_FIELDS, leadSnapshot, submitLeadChange } = require('../services/leadChangeService');
-      const normalized = Object.fromEntries(LEAD_EDIT_FIELDS.slice(0, 27).map((field, index) => [field, values[index]]));
-      const proposed = { ...normalized, customer_id: customer.id, sales_owner_id: owner.id };
+      const { leadSnapshot, submitLeadChange } = require('../services/leadChangeService');
       const approvalOnlyProposal = {
         ...leadSnapshot(previous),
-        enquiry_product: proposed.enquiry_product,
-        sales_approval_status: proposed.sales_approval_status,
+        enquiry_product: values[9],
+        sales_approval_status: values[18],
       };
       approvalRequest = await submitLeadChange(client, previous, approvalOnlyProposal, user, leadData.change_reviewers);
       values = [...values];
       values[9] = previous.enquiry_product;
-      values[19] = previous.sales_approval_status;
+      values[18] = previous.sales_approval_status;
     }
-    const updateValues = [...values.slice(0, 6), customer.id, ...values.slice(6, 17), owner.id, owner.id, ...values.slice(17), id];
+    const updateValues = [...values.slice(0, 6), customer.id, ...values.slice(6, 16), owner.id, owner.id, ...values.slice(16), id];
 
     const result = await client.query(
       `UPDATE leads
@@ -1023,24 +1004,23 @@ async function updateLead(id, leadData, user, options = {}) {
          enquiry_notes = $12,
          industry_type = $13,
          quotation = $14,
-         lead_source = $15,
-         lead_status = $16,
-         requirements_summary = $17,
-         assigned_to = $18,
-         sales_owner_id = $19,
-         current_assignee_id = $20,
-         raw_data = $21,
-         enquiry_state = $22,
-         sales_approval_status = $23,
-         loss_reason = $24,
-         project_name = $25,
-         billing_state = $26,
-         billing_district = $27,
-         billing_city = $28,
-         billing_pincode = $29,
-         precise_location = $30,
+         lead_status = $15,
+         requirements_summary = $16,
+         assigned_to = $17,
+         sales_owner_id = $18,
+         current_assignee_id = $19,
+         raw_data = $20,
+         enquiry_state = $21,
+         sales_approval_status = $22,
+         loss_reason = $23,
+         project_name = $24,
+         billing_state = $25,
+         billing_district = $26,
+         billing_city = $27,
+         billing_pincode = $28,
+         precise_location = $29,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $31
+     WHERE id = $30
      RETURNING ${LEAD_COLUMNS}`,
       updateValues,
     );

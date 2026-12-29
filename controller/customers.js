@@ -450,6 +450,15 @@ async function assertUniqueCustomer(client, companyName, gstin, excludeId = null
   }
 }
 
+async function recordCustomerCreation(client, customer, user, leadId = null) {
+  await client.query(
+    `INSERT INTO lead_activities (lead_id, activity_type, content, actor_user_id, actor_name, metadata)
+     VALUES ($1, 'customer_created', $2, $3, $4, $5::jsonb)`,
+    [leadId, leadId ? `Lead converted to customer account ${customer.company_name}` : `Customer created: ${customer.company_name}`,
+      user.id, actorName(user), JSON.stringify({ customer_id: customer.id, company_name: customer.company_name })],
+  );
+}
+
 async function quickCreateCustomer(customerData, user) {
   return insertCustomer(customerData, user, { allowIndividualSales: true });
 }
@@ -509,6 +518,7 @@ async function insertCustomer(customerData, user, { allowIndividualSales = false
     RETURNING ${CUSTOMER_COLUMNS}`,
       [...values, user?.id || null, actorName(user) || null, owner.id, owner.name],
     );
+    await recordCustomerCreation(client, result.rows[0], user);
     await client.query('COMMIT');
     return result.rows[0];
   } catch (error) {
@@ -526,6 +536,11 @@ async function createCustomer(customerData, user) {
 async function updateCustomer(id, customerData, user) {
   const existing = await customerForAccess(id, user);
   if (!existing) return null;
+  const removed = customerData.delete_contact_ids ?? [];
+  if (!Array.isArray(removed) || removed.some(key => !Number.isInteger(key) || key <= 0 || key > 2147483647)) {
+    throw validationError('Invalid additional contact selection.');
+  }
+  if (removed.length && access.scope(user, 'leads.assign') === 'NONE') throw access.denied();
   const values = customerValues(customerData);
   const client = await pool.connect();
   try {
@@ -574,6 +589,18 @@ async function updateCustomer(id, customerData, user) {
      RETURNING ${CUSTOMER_COLUMNS}`,
       [...values, owner.id, owner.name, id],
     );
+    if (removed.length && result.rows[0]) {
+      const deleted = await client.query(
+        'DELETE FROM customer_contacts WHERE customer_id = $1 AND id = ANY($2::integer[])',
+        [id, removed],
+      );
+      if (deleted.rowCount !== removed.length) {
+        throw Object.assign(new Error('The contact list changed. Refresh the customer and try again.'), { statusCode: 409 });
+      }
+      const { rows: [updated] } = await client.query(
+        `SELECT ${contactListColumn(user)} FROM customers c WHERE c.id = $1`, [id]);
+      result.rows[0].contacts = updated.contacts;
+    }
     await client.query('COMMIT');
     return result.rows[0] || null;
   } catch (error) {
@@ -710,11 +737,8 @@ async function convertLeadToCustomer(leadId, user) {
 
     await client.query('UPDATE leads SET customer_id = $1 WHERE id = $2', [customerResult.rows[0].id, lead.id]);
 
+    await recordCustomerCreation(client, customerResult.rows[0], user, lead.id);
     await client.query('COMMIT');
-    await logLeadActivity(lead.id, {
-      activity_type: 'system',
-      content: `Lead converted to customer account ${customerResult.rows[0].company_name}`,
-    }, user);
     return { customer: customerResult.rows[0], created: true };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});

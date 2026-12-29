@@ -7,7 +7,7 @@ function mock(relativePath, exports) {
   require.cache[filename] = { id: filename, filename, loaded: true, exports };
 }
 
-function setup() {
+function setup({ deleted = 1, failActivity = false } = {}) {
   const statements = [];
   const query = async (sql, values = []) => {
     statements.push({ sql, values });
@@ -17,6 +17,14 @@ function setup() {
     }
     if (/pg_advisory_xact_lock/.test(sql)) return { rows: [] };
     if (/SELECT id, company_name/.test(sql)) return { rows: [] };
+    if (/SELECT c.id, c.created_by_user_id/.test(sql)) return { rows: [{ id: 51, account_owner_user_id: 19 }] };
+    if (/UPDATE customers/.test(sql)) return { rows: [{ id: 51, company_name: values[0] }] };
+    if (/DELETE FROM customer_contacts/.test(sql)) return { rowCount: deleted };
+    if (/AS contacts FROM customers/.test(sql)) return { rows: [{ contacts: [] }] };
+    if (/INSERT INTO lead_activities/.test(sql)) {
+      if (failActivity) throw new Error('Activity write failed');
+      return { rowCount: 1 };
+    }
     if (/INSERT INTO customers/.test(sql)) return { rows: [{ id: 51, company_name: values[0] }] };
     throw new Error(`Unexpected quick customer query: ${sql}`);
   };
@@ -80,4 +88,40 @@ test('adding a contact validates required fields before writing to a company', a
     await assert.rejects(controller.addCustomerContact(51, { ...contact, ...invalid }, user), { statusCode: 400 });
   }
   assert.equal(statements.length, 0);
+});
+
+test('customer edits delete only selected contacts for the authorized company', async () => {
+  const user = { id: 19, role: 'sales_engineer', permissions: { 'leads.assign': { scope: 'SELF' } } };
+  const payload = { ...fullCustomer, delete_contact_ids: [8] };
+  const app = setup();
+  await assert.rejects(app.controller.updateCustomer(51, payload, { ...user, id: 20 }), { statusCode: 403 });
+  await assert.rejects(app.controller.updateCustomer(51, payload, { ...user, permissions: {} }), { statusCode: 403 });
+  assert.ok(!app.statements.some(({ sql }) => /DELETE FROM/.test(sql)));
+  const saved = await app.controller.updateCustomer(51, payload, user);
+  assert.deepEqual(saved.contacts, []);
+  const deletion = app.statements.find(({ sql }) => /DELETE FROM customer_contacts/.test(sql));
+  assert.match(deletion.sql, /WHERE customer_id = \$1 AND id = ANY/);
+  assert.deepEqual(deletion.values, [51, [8]]);
+  assert.equal(app.statements.at(-1).sql, 'COMMIT');
+  const stale = setup({ deleted: 0 });
+  await assert.rejects(stale.controller.updateCustomer(51, payload, user), { statusCode: 409 });
+  assert.equal(stale.statements.at(-1).sql, 'ROLLBACK');
+});
+
+test('customer creation logs exactly once before commit and rolls back on log failure', async () => {
+  const actor = { id: 3, name: 'Sales Head', role: 'sales_head' };
+  for (const method of ['createCustomer', 'quickCreateCustomer']) {
+    const { controller, statements } = setup();
+    await controller[method](fullCustomer, actor);
+    const entries = statements.filter(({ sql }) => /INSERT INTO lead_activities/.test(sql));
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0], statements.at(-2));
+    assert.equal(statements.at(-1).sql, 'COMMIT');
+    assert.match(entries[0].sql, /customer_created/);
+    assert.deepEqual(entries[0].values.slice(0, 4), [null, 'Customer created: New Lead Customer', 3, actor.name]);
+    assert.deepEqual(JSON.parse(entries[0].values[4]), { customer_id: 51, company_name: fullCustomer.company_name });
+  }
+  const failed = setup({ failActivity: true });
+  await assert.rejects(failed.controller.createCustomer(fullCustomer, actor), /Activity write failed/);
+  assert.equal(failed.statements.at(-1).sql, 'ROLLBACK');
 });

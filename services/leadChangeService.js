@@ -5,7 +5,7 @@ const { notifyRole, notifyUserId } = require('./notificationService');
 const LEAD_EDIT_FIELDS = [
   'company_name', 'contact_person_name', 'contact_person_email', 'contact_person_phone',
   'enquiry_date', 'priority', 'segment', 'site_location', 'consultant', 'enquiry_product',
-  'enquiry_notes', 'industry_type', 'quotation', 'lead_source', 'lead_status',
+  'enquiry_notes', 'industry_type', 'quotation', 'lead_status',
   'requirements_summary', 'assigned_to', 'raw_data', 'enquiry_state', 'sales_approval_status',
   'loss_reason', 'project_name', 'billing_state', 'billing_district', 'billing_city',
   'billing_pincode', 'precise_location', 'customer_id', 'sales_owner_id',

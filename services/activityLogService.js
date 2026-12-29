@@ -2,6 +2,7 @@ const access = require('./accessControlService');
 const pool = require('../config/db_connection');
 
 const ALLOWED_ACTIVITY_TYPES = new Set([
+  'customer_created',
   'note',
   'call',
   'whatsapp',
@@ -31,7 +32,7 @@ function activityError(message, statusCode = 403) {
 const SALES_TEAM_ROLES = ['salesperson', 'sales_engineer', 'presales'];
 const DASHBOARD_MEMBER_ROLES = {
   admin: [...SALES_TEAM_ROLES, 'sales_head', 'estimation_head', 'estimation_manager', 'estimation_engineer'],
-  sales_head: SALES_TEAM_ROLES,
+  sales_head: [...SALES_TEAM_ROLES, 'estimation_manager', 'estimation_engineer'],
   estimation_head: [...SALES_TEAM_ROLES, 'estimation_manager', 'estimation_engineer'],
   estimation_manager: [...SALES_TEAM_ROLES, 'estimation_engineer'],
 };
@@ -83,7 +84,12 @@ async function listActivityLogs(query = {}, user = {}, db = pool) {
   const scoped = access.roles.includes(user.role) && access.scope(user, 'leads.read') !== 'ALL';
   if (scoped) {
     const actor = addValue(user.id);
-    conditions.push(`${actor}::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', actor)}`);
+    const leadScope = access.leadFilter(user, 'l', actor);
+    const creatorScope = access.ownerFilter(user, 'leads.read', 'a.actor_user_id', actor);
+    conditions.push(`${actor}::bigint IS NOT NULL AND (
+      (a.lead_id IS NOT NULL AND ${leadScope})
+      OR (a.lead_id IS NULL AND a.activity_type = 'customer_created' AND ${creatorScope})
+    )`);
   }
   const actorIdText = String(query.actor_id || '').trim();
   const actorId = /^\d+$/.test(actorIdText) && Number.isSafeInteger(Number(actorIdText)) ? Number(actorIdText) : 0;
@@ -108,6 +114,12 @@ async function listActivityLogs(query = {}, user = {}, db = pool) {
   }
 
   if (leadId) conditions.push(`a.lead_id = ${addValue(leadId)}`);
+
+  if (teamDashboard && user.role === 'sales_head') {
+    const viewer = addValue(user.id);
+    conditions.push(access.salesPerformanceFilter('l', viewer));
+    conditions.push(`(u.role IS DISTINCT FROM 'sales_head' OR a.actor_user_id = ${viewer})`);
+  }
 
   const search = String(query.q || '').trim().slice(0, 200);
   if (search) {
