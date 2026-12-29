@@ -367,6 +367,8 @@ async function createCustomerSchema() {
     WHERE source_lead_id IS NOT NULL;
   `);
 
+  const contactsSchema = require.resolve('../migrations/039_customer_contacts.sql');
+  await pool.query(require('node:fs').readFileSync(contactsSchema, 'utf8'));
   console.log('Customer schema created successfully.');
 }
 

@@ -325,7 +325,7 @@ async function retrieveCustomers(user) {
   }));
 }
 
-async function searchCustomers(query) {
+async function searchCustomers(query, user) {
   const search = String(query || '').trim().slice(0, 100);
   const pattern = `%${search}%`;
   const result = await pool.query(
@@ -340,7 +340,14 @@ async function searchCustomers(query) {
        c.site_location,
        c.consultant,
        c.contact_person_name,
+       c.designation,
        c.contact_person_phone,
+       CASE WHEN $3::boolean THEN COALESCE((
+         SELECT json_agg(json_build_object('id', cc.id, 'name', cc.name, 'email', cc.email,
+           'phone', cc.phone, 'designation', cc.designation, 'department', cc.department)
+           ORDER BY cc.name, cc.id)
+         FROM customer_contacts cc WHERE cc.customer_id = c.id
+       ), '[]'::json) ELSE '[]'::json END AS contacts,
        c.alternate_contact_name,
        c.alternate_contact_phone,
        c.alternate_contact_email,
@@ -367,9 +374,50 @@ async function searchCustomers(query) {
        c.company_name ASC,
        c.id ASC
      LIMIT 10`,
-    [search, pattern],
+    [search, pattern, Boolean(user && access.scope(user, 'leads.assign') !== 'NONE')],
   );
   return result.rows;
+}
+
+async function addCustomerContact(customerId, data, user) {
+  const id = Number(customerId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw validationError('Select a company first.');
+  const name = requiredString(data?.name, 'Contact name', 255);
+  const phone = nullablePhone(requiredString(data?.phone, 'Phone', 24), 'Phone');
+  if (!phone) throw validationError('Phone must be exactly 10 digits.');
+  const email = nullableEmail(requiredString(data?.email, 'Email', 255), 'Email');
+  const designation = nullableString(data.designation, 'Designation', 255);
+  const department = nullableString(data.department, 'Department', 100);
+  const duplicate = () => Object.assign(new Error('This contact already exists for this company. Select it from the contact list.'), { statusCode: 409 });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [company] } = await client.query(
+      `SELECT contact_person_name, contact_person_phone,
+              COALESCE(contact_person_email, raw_data->>'contact_person_email') AS contact_person_email,
+              alternate_contact_name, alternate_contact_phone, alternate_contact_email
+       FROM customers WHERE id = $1 FOR UPDATE`, [id]);
+    if (!company) throw Object.assign(new Error('Company not found.'), { statusCode: 404 });
+    for (const prefix of ['contact_person', 'alternate_contact']) {
+      const sameName = company[prefix + '_name']?.trim().toLowerCase() === name.toLowerCase();
+      const sameEmail = company[prefix + '_email']?.trim().toLowerCase() === email;
+      const samePhone = company[prefix + '_phone']?.replace(/\D/g, '') === phone;
+      if (sameName && (sameEmail || samePhone)) throw duplicate();
+    }
+    const result = await client.query(
+      `INSERT INTO customer_contacts (customer_id, name, phone, email, designation, department, created_by_user_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING
+       RETURNING id, name, phone, email, designation, department`,
+      [id, name, phone, email, designation, department, user.id]);
+    if (!result.rows.length) throw duplicate();
+    await client.query('COMMIT');
+    return result.rows[0];
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function assertUniqueCustomer(client, companyName, gstin, excludeId = null) {
@@ -672,6 +720,7 @@ async function convertLeadToCustomer(leadId, user) {
 module.exports = {
   retrieveCustomers,
   searchCustomers,
+  addCustomerContact,
   quickCreateCustomer,
   createCustomer,
   updateCustomer,

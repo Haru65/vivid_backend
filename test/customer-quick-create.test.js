@@ -71,3 +71,13 @@ test('a Sales Engineer creating a customer from a lead is assigned as its owner'
   assert.equal(insert.values[35], 27);
   assert.equal(insert.values[36], 'Current Sales Engineer');
 });
+
+test('adding a contact validates required fields before writing to a company', async () => {
+  const { controller, statements } = setup();
+  const user = { id: 27, role: 'sales_engineer' };
+  const contact = { name: 'Buyer', phone: '9876543210', email: 'buyer@example.com' };
+  for (const invalid of [{ name: ' ' }, { email: 'invalid' }, { phone: '123' }]) {
+    await assert.rejects(controller.addCustomerContact(51, { ...contact, ...invalid }, user), { statusCode: 400 });
+  }
+  assert.equal(statements.length, 0);
+});

@@ -1,7 +1,9 @@
+const access = require('../services/accessControlService');
 const express = require('express');
 const {
   retrieveCustomers,
   searchCustomers,
+  addCustomerContact,
   quickCreateCustomer,
   createCustomer,
   updateCustomer,
@@ -38,9 +40,17 @@ router.get('/', customerReadWriteAccess, async (req, res) => {
 
 router.get('/lookup', customerReadWriteAccess, async (req, res) => {
   try {
-    res.json(await searchCustomers(req.query.q));
+    res.json(await searchCustomers(req.query.q, currentUser(req)));
   } catch (error) {
     handleError(res, 'Unable to search customers', error);
+  }
+});
+
+router.post('/:id/contacts', customerReadWriteAccess, access.requirePermission('leads.assign'), async (req, res) => {
+  try {
+    res.status(201).json(await addCustomerContact(req.params.id, req.body, currentUser(req)));
+  } catch (error) {
+    handleError(res, 'Unable to add contact', error);
   }
 });
 
