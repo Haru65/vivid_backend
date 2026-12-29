@@ -351,29 +351,38 @@ async function reorderTeamPriorities(data, user) {
 
 async function updateEnquiryState(id, data, user) {
   if (user?.role !== 'estimation_head') {
-    throw appError('Only the Estimation Head can change the enquiry type here.', 403);
+    throw appError('Only the Estimation Head can change the enquiry classification here.', 403);
   }
   const request = await getRequest(id, user);
   const note = text(typeof data?.note === 'string' ? data.note : '', 'Change note', 1000, true);
-  const enquiryState = text(data.enquiry_state, 'Enquiry state', 20, true);
-  if (!['Purchase', 'Tender', 'Budget'].includes(enquiryState)) {
-    throw appError('Enquiry state must be Purchase, Tender, or Budget.');
+  const approval = data.sales_approval_status !== undefined;
+  if (approval === (data.enquiry_state !== undefined)) {
+    throw appError('Change one classification at a time.');
   }
-  if (request.enquiry_state === enquiryState) return request;
+  const field = approval ? 'sales_approval_status' : 'enquiry_state';
+  const label = approval ? 'Approval status' : 'Enquiry state';
+  const options = approval ? ['Vivid Approved', 'Vivid Not Approved', 'OEM Approved'] : ['Purchase', 'Tender', 'Budget'];
+  const next = text(data[field], label, 30, true);
+  if (!options.includes(next)) throw appError(`${label} must be one of: ${options.join(', ')}.`);
+  const previous = request[field];
+  if (data.previous !== undefined && data.previous !== previous) {
+    throw appError('The enquiry changed. Refresh and try again.', 409);
+  }
+  if (previous === next) return request;
 
-  const previous = request.enquiry_state || 'Purchase';
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const result = await client.query(
-      `UPDATE leads SET enquiry_state = $1 WHERE id = $2 AND enquiry_state IS NOT DISTINCT FROM $3`,
-      [enquiryState, request.lead_id, request.enquiry_state],
+      `UPDATE leads SET ${field} = $1 WHERE id = $2 AND ${field} IS NOT DISTINCT FROM $3`,
+      [next, request.lead_id, previous],
     );
     if (!result.rowCount) throw appError('The enquiry changed. Refresh and try again.', 409);
     await client.query('UPDATE estimation_requests SET updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id]);
     const activity = await logLeadActivity(request.lead_id, {
       activity_type: 'system',
-      content: `Enquiry state changed from ${previous} to ${enquiryState}. Note: ${note}`,
+      content: `${label} changed from ${previous} to ${next}. Note: ${note}`,
+      metadata: { event: 'estimation_classification_changed', estimation_request_id: Number(id), field, previous, next, note },
     }, user, client);
     if (!activity) throw appError('Unable to save the change note.', 500);
     await notifyLeadClassificationChange({
@@ -381,7 +390,7 @@ async function updateEnquiryState(id, data, user) {
       companyName: request.company_name,
       projectName: request.project_name,
       previousClassification: previous,
-      nextClassification: enquiryState,
+      nextClassification: next,
       changedBy: user,
     }, client);
     await client.query('COMMIT');
