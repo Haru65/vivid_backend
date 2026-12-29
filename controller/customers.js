@@ -304,10 +304,22 @@ function customerValues(customerData) {
   ];
 }
 
+// Both customer listings and lead lookup use the same contact visibility.
+function contactListColumn(user) {
+  if (!user || access.scope(user, 'leads.assign') === 'NONE') return "'[]'::json AS contacts";
+  return `COALESCE((
+    SELECT json_agg(json_build_object('id', cc.id, 'name', cc.name, 'email', cc.email,
+      'phone', cc.phone, 'designation', cc.designation, 'department', cc.department)
+      ORDER BY cc.name, cc.id)
+    FROM customer_contacts cc WHERE cc.customer_id = c.id
+  ), '[]'::json) AS contacts`;
+}
+
 async function retrieveCustomers(user) {
   await refreshAmcStatuses();
   const result = await pool.query(
     `SELECT ${CUSTOMER_COLUMNS},
+       ${contactListColumn(user)},
        EXISTS (
          SELECT 1 FROM leads owned
          WHERE owned.customer_id = c.id
@@ -342,12 +354,7 @@ async function searchCustomers(query, user) {
        c.contact_person_name,
        c.designation,
        c.contact_person_phone,
-       CASE WHEN $3::boolean THEN COALESCE((
-         SELECT json_agg(json_build_object('id', cc.id, 'name', cc.name, 'email', cc.email,
-           'phone', cc.phone, 'designation', cc.designation, 'department', cc.department)
-           ORDER BY cc.name, cc.id)
-         FROM customer_contacts cc WHERE cc.customer_id = c.id
-       ), '[]'::json) ELSE '[]'::json END AS contacts,
+       ${contactListColumn(user)},
        c.alternate_contact_name,
        c.alternate_contact_phone,
        c.alternate_contact_email,
@@ -374,7 +381,7 @@ async function searchCustomers(query, user) {
        c.company_name ASC,
        c.id ASC
      LIMIT 10`,
-    [search, pattern, Boolean(user && access.scope(user, 'leads.assign') !== 'NONE')],
+    [search, pattern],
   );
   return result.rows;
 }
