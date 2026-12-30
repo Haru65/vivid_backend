@@ -263,6 +263,34 @@ async function getRequest(id, user, client = pool) {
   return scopeRequestForPoAccess(request, user);
 }
 
+// Old assignments can retain a user ID without a display name, including inactive users.
+async function fillMissingAssignmentNames(rows) {
+  const fields = [
+    ['assigned_engineer_id', 'assigned_engineer_name'],
+    ['sales_owner_id', 'sales_owner_name'],
+    ['requested_by_user_id', 'requested_by_name'],
+  ];
+  const missing = new Set();
+  for (const row of rows) {
+    for (const [id, name] of fields) {
+      if (row[id] && !row[name]?.trim()) missing.add(String(row[id]));
+    }
+  }
+  if (!missing.size) return rows;
+  const users = await pool.query(
+    'SELECT id, first_name, last_name FROM users WHERE id = ANY($1::bigint[])',
+    [[...missing]],
+  );
+  const names = new Map(users.rows.map(user => [String(user.id), [user.first_name, user.last_name].filter(Boolean).join(' ').trim()]));
+  for (const row of rows) {
+    for (const [id, name] of fields) {
+      const displayName = names.get(String(row[id]));
+      if (!row[name]?.trim() && displayName) row[name] = displayName;
+    }
+  }
+  return rows;
+}
+
 async function listEstimationRequests(user) {
   await backfillUploadedQuotationNumbers();
   let result;
@@ -280,7 +308,7 @@ async function listEstimationRequests(user) {
   } else {
     result = await pool.query(requestQuery('WHERE er.requested_by_name = $1 OR er.sales_owner_name = $1 OR er.sales_owner_id = $2'), [actorName(user), user?.id || null]);
   }
-  return result.rows.map((request) => scopeRequestForPoAccess(request, user));
+  return fillMissingAssignmentNames(result.rows.map((request) => scopeRequestForPoAccess(request, user)));
 }
 
 // Supplement the matrix without granting access to other teams' lead records.
@@ -297,7 +325,7 @@ async function listAdditionalPerformance(user) {
      ORDER BY er.lead_id, er.updated_at DESC, er.id DESC`,
     [user.id],
   );
-  return result.rows;
+  return fillMissingAssignmentNames(result.rows);
 }
 
 async function reorderTeamPriorities(data, user) {

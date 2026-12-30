@@ -282,12 +282,14 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   const matrix = await api(2,'/estimation');
   assert.equal(matrix.find(row => row.lead_id === 1).in_sales_team,true);
   assert.equal(matrix.find(row => row.lead_id === 4).in_sales_team,false);
+  assert.equal(matrix.find(row => row.lead_id === 4).assigned_engineer_name, 'Employee4');
   const full = await api(2,'/estimation?performance=1');
   assert.deepEqual(full.additionalPerformance, []);
   await grant('user/2', { 'leads.read': 'TEAM' });
   const scoped = await api(2,'/estimation?performance=1');
   assert.ok(!scoped.requests.some(row => row.lead_id === 4));
   assert.ok(scoped.additionalPerformance.some(row => Number(row.assigned_engineer_id) === 4));
+  assert.ok(scoped.additionalPerformance.some(row => row.assigned_engineer_name === 'Employee4'));
   assert.equal(scoped.requests.length + scoped.additionalPerformance.length, full.requests.length);
   for (const row of scoped.additionalPerformance) {
     for (const field of ['id', 'lead_id', 'company_name', 'project_name', 'quotation_total', 'contact_person_email']) {
