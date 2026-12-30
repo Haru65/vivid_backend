@@ -1500,6 +1500,54 @@ function poSalesData(input) {
   return data;
 }
 
+async function deleteFrontsheet(id, sheetId, user) {
+  if (!isEstimationHead(user)) throw appError('Only Admin or the Estimation Head can delete a frontsheet.', 403);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const request = await getRequest(id, user, client);
+    requireFrontsheet(request);
+    const held = request.status === 'on_hold';
+    const stage = held ? request.status_before_hold : request.status;
+    if (!request.po_closure_sheet_id || String(request.po_closure_sheet_id) !== String(sheetId)
+      || !stage?.startsWith('po_')) throw appError('This frontsheet is no longer available. Refresh and try again.', 409);
+
+    const locked = await client.query(
+      `SELECT pcs.sales_data->>'po_number' AS po_number
+       FROM estimation_requests er JOIN po_closure_sheets pcs ON pcs.id = er.po_closure_sheet_id
+       WHERE er.id = $1 AND pcs.id = $2 AND pcs.estimation_request_id = er.id
+         AND er.status = $3 AND er.status_before_hold IS NOT DISTINCT FROM $4
+       FOR UPDATE OF er, pcs`, [id, sheetId, request.status, request.status_before_hold]);
+    if (!locked.rows.length) throw appError('The frontsheet changed. Refresh and try again.', 409);
+    const linked = await client.query(
+      `SELECT EXISTS (SELECT 1 FROM crm_erp_handovers WHERE lead_id = $1 OR quotation_id = $2)
+           OR EXISTS (SELECT 1 FROM projects WHERE lead_id = $1 OR quotation_id = $2) AS blocked`,
+      [request.lead_id, request.quotation_id]);
+    if (linked.rows[0].blocked) throw appError('This frontsheet is linked to an ERP handover or project and cannot be deleted.', 409);
+
+    // Preserve the commercial approval and any active hold so Sales can regenerate the sheet.
+    await client.query(
+      `UPDATE estimation_requests SET po_closure_sheet_id = NULL,
+          status = CASE WHEN status = 'on_hold' THEN 'on_hold' ELSE 'client_approved' END,
+          status_before_hold = CASE WHEN status = 'on_hold' THEN 'client_approved' ELSE NULL END,
+          updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [id]);
+    await client.query('DELETE FROM po_closure_sheets WHERE id = $1', [sheetId]);
+    const activity = await logLeadActivity(request.lead_id, {
+      activity_type: 'system',
+      content: `Deleted frontsheet ${locked.rows[0].po_number || '#' + sheetId}.`,
+      metadata: { event: 'frontsheet_deleted', sheet_id: Number(sheetId), estimation_request_id: request.id, previous_status: stage },
+    }, user, client);
+    if (!activity) throw appError('Unable to record frontsheet deletion.', 500);
+    await client.query('COMMIT');
+    return { deleted: true };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 async function upsertPoSheet(id, user, salesData = {}) {
   requireSales(user);
   const request = await getRequest(id, user);
@@ -1570,11 +1618,51 @@ async function upsertPoSheet(id, user, salesData = {}) {
   return sheet;
 }
 
+function approvalDisplayName(value) {
+  if (typeof value !== 'string') throw appError('Estimation head name must be text.');
+  return text(value, 'Estimation head name', 255, true);
+}
+
+// Correct the printed name without reopening the order or replacing the signer.
+async function correctHeadName(request, payload, user) {
+  if (request.status !== 'po_approved_by_estimation_head') throw appError('Only finalized frontsheets can be corrected.', 409);
+  const next = approvalDisplayName(payload.hod_approval);
+  const previous = request.po_estimation_data?.hod_approval || request.po_head_approved_by_name || '';
+  if (previous !== payload.previous) throw appError('The approval name changed. Refresh and try again.', 409);
+  if (previous === next) throw appError('Enter a different approval name.');
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await client.query(
+      `UPDATE po_closure_sheets
+       SET estimation_data = jsonb_set(estimation_data, '{hod_approval}', to_jsonb($1::text)),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2 AND status = 'approved_by_estimation_head'
+         AND COALESCE(NULLIF(estimation_data->>'hod_approval', ''), head_approved_by_name, '') = $3
+       RETURNING *`, [next, request.po_closure_sheet_id, previous]);
+    if (!result.rows.length) throw appError('The frontsheet changed. Refresh and try again.', 409);
+    const activity = await logLeadActivity(request.lead_id, {
+      activity_type: 'system',
+      content: `Frontsheet Estimation Head Approval name changed from "${previous}" to "${next}".`,
+      metadata: { event: 'frontsheet_head_name_corrected', sheet_id: request.po_closure_sheet_id, previous, next },
+    }, user, client);
+    if (!activity) throw appError('Unable to record the approval name correction.', 500);
+    await client.query('COMMIT');
+    return result.rows[0];
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 async function savePoEstimation(id, data, user) {
   requireEstimationHead(user);
   const request = await getRequest(id, user);
   requireFrontsheet(request);
   if (!request.po_closure_sheet_id) throw appError('Sales must submit PO sheet first.');
+  if (data?.workflow_action === 'correct_head_name') return correctHeadName(request, data, user);
   if (request.status !== 'po_submitted_to_estimation') throw appError('Frontsheet can be finalized only after Sales submits it to Estimation.');
 
   const payload = jsonObject(data, 'Frontsheet data');
@@ -1587,7 +1675,9 @@ async function savePoEstimation(id, data, user) {
   values.estimator_name = text(values.estimator_name, 'Estimation engineer name', 255, workflowAction === 'request_approval')
     || request.po_estimation_data?.estimator_name || request.assigned_engineer_name || '';
   values.finalized_by = values.finalized_by || request.po_sales_submitted_by_name || request.sales_owner_name || actorName(user);
-  values.hod_approval = actorName(user);
+  values.hod_approval = values.hod_approval === undefined
+    ? request.po_estimation_data?.hod_approval || request.po_head_approved_by_name || actorName(user)
+    : approvalDisplayName(values.hod_approval);
   delete values.workflow_action;
 
   if (workflowAction === 'finalize' && request.po_approval_required && request.po_md_approval_status !== 'approved') {
@@ -2127,6 +2217,7 @@ module.exports = {
   upsertPoSheet,
   discardRequest,
   deleteEstimationRequest,
+  deleteFrontsheet,
   setEstimationWorkflowState,
   markClientApproved,
   requestSalesRevision,

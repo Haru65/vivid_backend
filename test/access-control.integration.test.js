@@ -306,6 +306,34 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   assert.ok(project.items.some(row => row.content === 'Visible estimate'));
   assert.ok(!project.items.some(row => row.content === 'Other head activity'));
   await api(2,'/logs?scope=team_dashboard&team=sales&actor_id=6',403);
+  const sheet = (await pool.query(`INSERT INTO po_closure_sheets(estimation_request_id,lead_id,status)
+    VALUES($1,1,'submitted_to_estimation') RETURNING id`, [request.id])).rows[0];
+  await pool.query("UPDATE estimation_requests SET po_closure_sheet_id=$1,status='po_submitted_to_estimation' WHERE id=$2", [sheet.id, request.id]);
+  const saveUrl = url + '/po/estimation';
+  const original = await api(5, saveUrl, 200, 'POST', {
+    workflow_action: 'finalize', estimation_data: { hod_approval: '  Printed Name  ', estimator_name: 'Engineer' },
+  });
+  assert.equal(original.estimation_data.hod_approval, 'Printed Name');
+  const correction = { workflow_action: 'correct_head_name', previous: 'Printed Name', hod_approval: 'New Name', estimation_data: {} };
+  await api(4, saveUrl, 403, 'POST', correction);
+  await api(5, saveUrl, 400, 'POST', { ...correction, hod_approval: ' ' });
+  const corrected = await api(5, saveUrl, 200, 'POST', correction);
+  assert.deepEqual(corrected.estimation_data, { ...original.estimation_data, hod_approval: 'New Name' });
+  assert.equal(corrected.head_approved_at, original.head_approved_at);
+  assert.equal(corrected.head_approved_by_name, original.head_approved_by_name);
+  assert.equal((await api(5, url)).po_estimation_data.hod_approval, 'New Name');
+  await api(5, saveUrl, 409, 'POST', correction);
+  assert.equal((await pool.query("SELECT actor_user_id::text AS actor_user_id FROM lead_activities WHERE metadata->>'event'='frontsheet_head_name_corrected'")).rows[0].actor_user_id, '5');
+  const deleteUrl = url + '/po/' + sheet.id;
+  await api(4, deleteUrl, 403, 'DELETE');
+  await api(5, url + '/po/99999', 409, 'DELETE');
+  await api(5, deleteUrl, 200, 'DELETE');
+  const reopened = await api(5, url);
+  assert.equal(reopened.status, 'client_approved');
+  assert.equal(reopened.po_closure_sheet_id, null);
+  assert.equal((await pool.query('SELECT id FROM po_closure_sheets WHERE id=$1', [sheet.id])).rowCount, 0);
+  assert.equal((await pool.query("SELECT id FROM lead_activities WHERE metadata->>'event'='frontsheet_deleted' AND actor_user_id=5")).rowCount, 1);
+  await api(5, deleteUrl, 409, 'DELETE');
   await grant('user/5',{'estimation.read':'NONE'});
   await api(5,url,404);
 });

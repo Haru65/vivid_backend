@@ -7,6 +7,7 @@ const {
   assignRequest,
   createOrUpdateRequestQuotation,
   deleteEstimationRequest,
+  deleteFrontsheet,
   discardRequest,
   setEstimationWorkflowState,
   generatePoSheetPdf,
@@ -115,6 +116,11 @@ router.post('/:id/discard', async (req, res) => {
 router.post('/:id/workflow-action', async (req, res) => {
   try { res.json(await setEstimationWorkflowState(req.params.id, req.body, currentUser(req))); }
   catch (error) { handleError(res, 'Unable to update estimation workflow', error); }
+});
+
+router.delete('/:id/po/:sheetId', async (req, res) => {
+  try { res.json(await deleteFrontsheet(req.params.id, req.params.sheetId, currentUser(req))); }
+  catch (error) { handleError(res, 'Unable to delete frontsheet', error); }
 });
 
 router.post('/:id/po/sales', async (req, res) => {
