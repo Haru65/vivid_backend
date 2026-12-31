@@ -75,7 +75,7 @@ function salesPerformanceFilter(alias, actor) {
   return ownerScopeFilter('TEAM', leadOwner(alias), actor);
 }
 
-function taskFilter(user, alias, actor) {
+function taskFilter(user, alias, actor, { forWrite = false } = {}) {
   const owner = `COALESCE(${alias}.assigned_to_user_id,${alias}.created_by_user_id)`;
   if (user.permissions?.['tasks.read']?.legacy) {
     const eligible = user.role === 'presales' ? "'sales_engineer','salesperson'" :
@@ -84,15 +84,23 @@ function taskFilter(user, alias, actor) {
       WHERE participant.id IN (${alias}.assigned_to_user_id,${alias}.created_by_user_id)
       AND participant.role IN (${eligible})))`;
   }
-  return ownerFilter(user, 'tasks.read', owner, actor);
+  const allowed = ownerFilter(user, 'tasks.read', owner, actor);
+  // Peer visits are visible across teams, but remain under the owning team's control.
+  if (!forWrite && user.role === 'sales_head' && scope(user, 'tasks.read') === 'TEAM') {
+    return `(${allowed} OR EXISTS (SELECT 1 FROM users peer
+      WHERE peer.id=${owner} AND peer.role='sales_head'))`;
+  }
+  return allowed;
 }
 
 async function assignable(user, key, id = null, db = pool) {
   const eligible = key === 'estimation.assign' ? ['estimation_manager', 'estimation_engineer'] : ['salesperson', 'sales_engineer', 'presales'];
   if (key === 'leads.assign') eligible.push('sales_head');
+  const includeSelf = key === 'tasks.assign' && user.role === 'sales_head';
   const result = await db.query(
     `SELECT u.id, trim(concat_ws(' ',u.first_name,u.last_name)) AS name, u.role
-     FROM users u WHERE u.is_active AND u.role=ANY($1::text[])
+     FROM users u WHERE u.is_active AND (u.role=ANY($1::text[])
+       ${includeSelf ? "OR (u.role='sales_head' AND u.id=$3)" : ''})
        AND ($2::bigint IS NULL OR u.id=$2) AND $3::bigint IS NOT NULL
        AND ${ownerFilter(user, key, 'u.id', '$3')}
      ORDER BY name,u.id`, [eligible, id, user.id]);

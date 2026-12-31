@@ -131,7 +131,7 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   assert.equal((await api(2,'/leads')).length,3);
   assert.equal((await api(2,'/tasks')).length,2);
   assert.equal((await api(2,'/leads/assignable-users')).length,3);
-  assert.equal((await api(2,'/tasks/assignable-users')).length,2);
+  assert.equal((await api(2,'/tasks/assignable-users')).length,3);
   for (const url of ['/notifications','/meetings','/customers','/quotations','/estimation','/changes','/erp/handovers']) await api(2,url);
   await pool.query(`INSERT INTO user_notifications(recipient_user_id,recipient_name,title,body,category,link_type,metadata)
     VALUES (2,'Head','Review','999 visits','task_planning_review','task_planning','{"visits":999}')`);
@@ -204,8 +204,23 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   await pool.query('UPDATE users SET is_active=false WHERE id=3');
   await api(3,'/leads',401);
   assert.equal((await api(2,'/leads')).length,1);
-  assert.equal((await api(2,'/tasks/assignable-users')).length,2);
+  assert.equal((await api(2,'/tasks/assignable-users')).length,3);
   assert.equal((await pool.query("SELECT * FROM access_audit WHERE entity='task_assignment'")).rowCount,1);
+
+  const targets = await api(2,'/tasks/assignable-users');
+  assert.deepEqual(targets.map(person => String(person.id)).sort(), ['2','4','5']);
+  await api(2,'/tasks',403,'POST',{...visit,assigned_to_user_id:6});
+  const ownVisit = await api(6,'/tasks',201,'POST',{...visit,assigned_to_user_id:6});
+  assert.equal(String(ownVisit.assigned_to_user_id),'6');
+  assert.equal(ownVisit.view_only,false);
+  const peerVisit = (await api(2,'/tasks')).find(task => task.id === ownVisit.id);
+  assert.equal(peerVisit.view_only,true);
+  assert.equal((await api(2,'/tasks/'+ownVisit.id)).view_only,true);
+  await api(2,'/tasks/'+ownVisit.id+'/status',404,'PATCH',{status:'cancelled'});
+  await api(4,'/tasks/'+ownVisit.id,404);
+  await grant('user/2',{'tasks.read':'SELF'});
+  await api(2,'/tasks/'+ownVisit.id,404);
+  await grant('user/2',{'tasks.read':null});
 
   const departments = fs.readFileSync(path.join(__dirname, '../migrations/037_role_departments.sql'), 'utf8');
   await pool.query(departments);

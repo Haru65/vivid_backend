@@ -134,7 +134,8 @@ function canManageTaskSchedule(task, user) {
 
 async function retrieveTasks(user) {
   const result = await pool.query(
-    `SELECT ${TASK_COLUMNS}
+    `SELECT ${TASK_COLUMNS},
+       NOT (${access.taskFilter(user, 'task', '$1', { forWrite: true })}) AS view_only
      FROM visit_tasks task
      WHERE $1::bigint IS NOT NULL AND ${access.taskFilter(user, 'task', '$1')}
      ORDER BY
@@ -148,7 +149,8 @@ async function retrieveTasks(user) {
 }
 
 async function retrieveTask(id, user) {
-  const result = await pool.query(`SELECT ${TASK_COLUMNS} FROM visit_tasks WHERE id = $1 AND $2::bigint IS NOT NULL AND ${access.taskFilter(user, 'visit_tasks', '$2')}`, [id, user.id]);
+  const result = await pool.query(`SELECT ${TASK_COLUMNS},
+    NOT (${access.taskFilter(user, 'visit_tasks', '$2', { forWrite: true })}) AS view_only FROM visit_tasks WHERE id = $1 AND $2::bigint IS NOT NULL AND ${access.taskFilter(user, 'visit_tasks', '$2')}`, [id, user.id]);
   return result.rows[0] || null;
 }
 
@@ -270,7 +272,7 @@ async function createTask(data, user) {
 
 async function updateTask(id, data, user) {
   const existing = await retrieveTask(id, user);
-  if (!existing) return null;
+  if (!existing || existing.view_only) return null;
   if (!canEditTask(existing, user)) throw httpError('You can edit only tasks assigned to you.', 403);
   const selectedCustomer = await canonicalCustomer(customerId(data.customer_id));
   const currentOwner = existing.assigned_to_user_id || existing.created_by_user_id;
@@ -300,7 +302,7 @@ async function updateTask(id, data, user) {
          assigned_at = $16,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = $17 AND COALESCE(assigned_to_user_id,created_by_user_id)=$18
-       AND ${access.taskFilter(user, 'visit_tasks', '$19')}
+       AND ${access.taskFilter(user, 'visit_tasks', '$19', { forWrite: true })}
      RETURNING ${TASK_COLUMNS}),
      logged AS (INSERT INTO access_audit(actor_id,entity,entity_key,previous_value,new_value)
        SELECT $19::bigint,'task_assignment',id::text,to_jsonb($18::bigint),to_jsonb(assigned_to_user_id)
@@ -326,7 +328,7 @@ async function updateTask(id, data, user) {
 
 async function updateTaskStatus(id, status, user) {
   const existing = await retrieveTask(id, user);
-  if (!existing) return null;
+  if (!existing || existing.view_only) return null;
   if (!canManageTaskSchedule(existing, user)) throw httpError('You can only update tasks you created.', 403);
   if (TASK_MANAGER_ROLES.has(roleOf(user)) && !isTaskOwner(existing, user) && status !== 'cancelled') {
     throw httpError('Managers may only cancel another engineer’s task.', 403);
@@ -341,7 +343,7 @@ async function updateTaskStatus(id, status, user) {
 
 async function updateTaskReview(id, data, user) {
   const existing = await retrieveTask(id, user);
-  if (!existing) return null;
+  if (!existing || existing.view_only) return null;
   if (!canEditTask(existing, user)) throw httpError('Managers cannot edit another engineer’s task details.', 403);
   if (data.status === 'completed' && existing.status !== 'completed') throw httpError('Complete a visit using GPS location capture.', 400);
   const status = data.status || existing.status;
@@ -366,7 +368,7 @@ async function updateTaskReview(id, data, user) {
 
 async function rescheduleTask(id, data, user) {
   const existing = await retrieveTask(id, user);
-  if (!existing) return null;
+  if (!existing || existing.view_only) return null;
   if (!canManageTaskSchedule(existing, user)) {
     throw httpError('Only the assigned Sales Engineer or a Sales Manager can reschedule this task.', 403);
   }
@@ -392,7 +394,7 @@ async function rescheduleTask(id, data, user) {
 
 async function completeTask(id, data, user) {
   const existing = await retrieveTask(id, user);
-  if (!existing) return null;
+  if (!existing || existing.view_only) return null;
   if (!isTaskOwner(existing, user)) throw httpError('Only the assigned Sales Engineer can complete this task.', 403);
   if (existing.status === 'cancelled') throw httpError('A cancelled task cannot be completed.', 409);
   const location = completionLocation(data);
@@ -417,7 +419,7 @@ async function completeTask(id, data, user) {
 
 async function deleteTask(id, user) {
   const existing = await retrieveTask(id, user);
-  if (!existing) return null;
+  if (!existing || existing.view_only) return null;
   if (!isTaskOwner(existing, user)) throw httpError('Managers cannot delete another engineer’s task. Cancel it instead.', 403);
   const result = await pool.query('DELETE FROM visit_tasks WHERE id = $1 AND COALESCE(assigned_to_user_id,created_by_user_id)=$2 RETURNING id', [id, user.id]);
   return result.rows[0] || null;
