@@ -311,13 +311,13 @@ async function listEstimationRequests(user) {
   return fillMissingAssignmentNames(result.rows.map((request) => scopeRequestForPoAccess(request, user)));
 }
 
-// Return only the sales dashboard columns for cross-team enquiries linked to sales staff.
+// Cross-team rows expose only the dashboard fields needed for each authorized tab.
 async function listAdditionalPerformance(user) {
   if (user.role !== 'sales_head') throw access.denied();
   if (access.scope(user, 'leads.read') === 'ALL') return [];
   const result = await pool.query(
     `SELECT DISTINCT ON (er.lead_id)
-       er.status, er.submitted_at, er.assigned_engineer_id, er.assigned_engineer_name,
+       er.status, er.submitted_at, l.enquiry_date, er.assigned_engineer_id, er.assigned_engineer_name,
        er.sales_owner_id, er.sales_owner_name, er.requested_by_user_id, er.requested_by_name,
        CASE WHEN EXISTS (
          SELECT 1 FROM users seller
@@ -333,7 +333,21 @@ async function listAdditionalPerformance(user) {
          'quotation_id', er.quotation_id, 'uploaded_quote_id', equ.id,
          'quotation_number', COALESCE(REGEXP_REPLACE(q.quotation_number, '-R[0-9]+$', '', 'i'), equ.quotation_number),
          'quotation_total', COALESCE(q.total_amount, equ.quote_value)
-       ) END AS sales_details
+       ) END AS sales_details,
+       CASE WHEN EXISTS (
+         SELECT 1 FROM users engineer
+         WHERE engineer.role = 'estimation_engineer' AND (
+           engineer.id = er.assigned_engineer_id
+           OR (er.assigned_engineer_id IS NULL AND NULLIF(LOWER(TRIM(er.assigned_engineer_name)), '') =
+             LOWER(TRIM(CONCAT_WS(' ', engineer.first_name, engineer.last_name))))
+         )
+       ) THEN jsonb_build_object(
+         'id', er.id, 'lead_id', er.lead_id, 'company_name', l.company_name,
+         'project_name', COALESCE(er.project_name, l.project_name), 'enquiry_product', er.enquiry_product,
+         'enquiry_state', l.enquiry_state, 'updated_at', er.updated_at,
+         'estimation_priority_order', er.estimation_priority_order,
+         'quotation_number', COALESCE(REGEXP_REPLACE(q.quotation_number, '-R[0-9]+$', '', 'i'), equ.quotation_number)
+       ) END AS estimation_details
      FROM estimation_requests er JOIN leads l ON l.id = er.lead_id
      LEFT JOIN quotations q ON q.id = er.quotation_id
      LEFT JOIN estimation_quote_uploads equ ON equ.estimation_request_id = er.id

@@ -70,7 +70,7 @@ function leadFilter(user, alias, actor) {
   return ownerFilter(user, 'leads.read', leadOwner(alias), actor);
 }
 
-// Priority changes and estimation activity remain limited to the managed sales team.
+// Priority changes and estimation manager activity remain limited to the managed sales team.
 function salesPerformanceFilter(alias, actor) {
   return ownerScopeFilter('TEAM', leadOwner(alias), actor);
 }

@@ -300,8 +300,11 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   const trail = '/logs?scope=team_dashboard&team=estimation&actor_id=4';
   const overview = await api(2,trail);
   assert.ok(overview.items.some(row => row.content === 'Visible estimate'));
-  assert.ok(!overview.items.some(row => row.content === 'Outside estimate'));
-  assert.equal((await api(2,trail+'&lead_id=4')).total,0);
+  assert.ok(overview.items.some(row => row.content === 'Outside estimate'));
+  assert.ok((await api(2,trail+'&lead_id=4')).items.some(row => row.content === 'Outside estimate'));
+  const estimationDetails = scoped.additionalPerformance.find(row => row.estimation_details?.lead_id === 4).estimation_details;
+  assert.ok(estimationDetails.company_name);
+  assert.ok(!('contact_person_email' in estimationDetails || 'po_sales_data' in estimationDetails || 'quotation_total' in estimationDetails));
   const project = await api(2,trail+'&lead_id=1');
   assert.ok(project.items.some(row => row.content === 'Visible estimate'));
   assert.ok(!project.items.some(row => row.content === 'Other head activity'));
@@ -320,6 +323,14 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
       || dashboard.additionalPerformance.find(row => row.sales_owner_id == 3).sales_details;
     assert.equal(enquiry.project_name, 'Shared project');
     assert.equal(enquiry.lead_id, 4);
+    const engineerHistory = await api(viewer,trail);
+    assert.ok(engineerHistory.items.some(item => item.content === 'Outside estimate'));
+    assert.ok(engineerHistory.items.every(item => Number(item.actor_user_id) === 4));
+    const engineerProject = await api(viewer,trail+'&lead_id=4');
+    assert.ok(engineerProject.items.some(item => item.content === 'Outside estimate'));
+    assert.ok(!engineerProject.items.some(item => item.content === (viewer === 6 ? 'Private head note' : 'Second head note')));
+    if (viewer === 6) assert.ok(!engineerProject.items.some(item => item.content === 'Legacy head note'));
+    await api(viewer,trail+'&lead_id=3',403);
     const history = await api(viewer,sellerTrail);
     assert.ok(history.items.some(item => item.content === 'Engineer visit'));
     assert.ok(history.items.every(item => Number(item.actor_user_id) === 3));
@@ -329,6 +340,10 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
     if (viewer === 6) assert.ok(!details.items.some(item => item.content === 'Legacy head note'));
     await api(viewer,sellerTrail+'&lead_id=1',403);
   }
+  const standalone = (await pool.query(`INSERT INTO leads(company_name,contact_person_name,contact_person_email,contact_person_phone,enquiry_date,lead_status,sales_owner_id,assigned_to,customer_id)
+    VALUES('Standalone','Contact','standalone@example.com','9999999999',CURRENT_DATE,'New',3,'Employee3',1) RETURNING id`)).rows[0];
+  await api(2,sellerTrail+'&lead_id='+standalone.id);
+  await api(6,sellerTrail+'&lead_id='+standalone.id,403);
   const restricted = await api(6,'/estimation?performance=1');
   const salesDetails = restricted.additionalPerformance.find(row => row.sales_owner_id == 3).sales_details;
   assert.ok(!('contact_person_email' in salesDetails || 'po_sales_data' in salesDetails));

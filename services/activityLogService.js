@@ -52,7 +52,7 @@ async function authorizeTeamTrail(query, user, actorId, leadId, db) {
   const teamRoles = team === 'sales' ? [...SALES_TEAM_ROLES, 'sales_head']
     : team === 'estimation' ? ['estimation_head', 'estimation_manager', 'estimation_engineer'] : [];
   if (!teamRoles.includes(member.role)) throw activityError('This member does not belong to the selected team.');
-  if (!leadId) return team;
+  if (!leadId) return member.role;
 
   const requests = await db.query('SELECT * FROM estimation_requests WHERE lead_id = $1', [leadId]);
   const sameId = (value) => value != null && String(value) === String(member.id);
@@ -68,8 +68,17 @@ async function authorizeTeamTrail(query, user, actorId, leadId, db) {
       || (request.requested_by_user_id ? sameId(request.requested_by_user_id) : sameName(request.requested_by_name))
       || (member.role === 'sales_head' && sameId(request.sales_head_id));
   });
+  // Sales also lists visible leads that have never been sent to estimation.
+  if (!belongsToMember && team === 'sales' && !requests.rows.length && ['admin', 'sales_head'].includes(user.role)) {
+    const visible = await db.query(
+      `SELECT l.sales_owner_id, l.assigned_to FROM leads l
+       WHERE l.id = $1 AND $2::bigint IS NOT NULL AND ${access.leadFilter(user, 'l', '$2')}`,
+      [leadId, user.id]);
+    const lead = visible.rows[0];
+    if (lead && (lead.sales_owner_id ? sameId(lead.sales_owner_id) : sameName(lead.assigned_to))) return member.role;
+  }
   if (!belongsToMember) throw activityError('This project is not assigned to the selected team member.');
-  return team;
+  return member.role;
 }
 
 async function listActivityLogs(query = {}, user = {}, db = pool) {
@@ -92,15 +101,16 @@ async function listActivityLogs(query = {}, user = {}, db = pool) {
   if (user.role === 'estimation_manager' && !teamDashboard) {
     throw activityError('Estimation Managers can view activity through the team dashboard only.');
   }
-  let authorizedTeam;
+  let memberRole;
   if (teamDashboard) {
     if (leadIdText && !leadId) throw activityError('Select a valid project.', 400);
-    authorizedTeam = await authorizeTeamTrail(query, user, actorId, leadId, db);
+    memberRole = await authorizeTeamTrail(query, user, actorId, leadId, db);
   }
 
-  // Only a verified sales member or their assigned project gets cross-team access.
-  const salesDashboard = user.role === 'sales_head' && authorizedTeam === 'sales';
-  const scoped = !salesDashboard && access.roles.includes(user.role) && access.scope(user, 'leads.read') !== 'ALL';
+  // Use the verified member role, never the client-supplied team, for cross-team access.
+  const engineerTrail = user.role === 'sales_head'
+    && (SALES_TEAM_ROLES.includes(memberRole) || memberRole === 'estimation_engineer');
+  const scoped = !engineerTrail && access.roles.includes(user.role) && access.scope(user, 'leads.read') !== 'ALL';
   if (scoped) {
     const actor = addValue(user.id);
     const leadScope = access.leadFilter(user, 'l', actor);
@@ -123,7 +133,7 @@ async function listActivityLogs(query = {}, user = {}, db = pool) {
 
   if (teamDashboard && user.role === 'sales_head') {
     const viewer = addValue(user.id);
-    if (!salesDashboard) conditions.push(access.salesPerformanceFilter('l', viewer));
+    if (!engineerTrail) conditions.push(access.salesPerformanceFilter('l', viewer));
     conditions.push(`(u.role IS DISTINCT FROM 'sales_head' OR a.actor_user_id = ${viewer})`);
     if (leadId) conditions.push(`(a.actor_user_id IS NOT NULL OR NOT EXISTS (
       SELECT 1 FROM users head WHERE head.role = 'sales_head' AND head.id <> ${viewer}
