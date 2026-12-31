@@ -32,7 +32,7 @@ function activityError(message, statusCode = 403) {
 const SALES_TEAM_ROLES = ['salesperson', 'sales_engineer', 'presales'];
 const DASHBOARD_MEMBER_ROLES = {
   admin: [...SALES_TEAM_ROLES, 'sales_head', 'estimation_head', 'estimation_manager', 'estimation_engineer'],
-  sales_head: [...SALES_TEAM_ROLES, 'estimation_manager', 'estimation_engineer'],
+  sales_head: [...SALES_TEAM_ROLES, 'sales_head', 'estimation_manager', 'estimation_engineer'],
   estimation_head: [...SALES_TEAM_ROLES, 'estimation_manager', 'estimation_engineer'],
   estimation_manager: [...SALES_TEAM_ROLES, 'estimation_engineer'],
 };
@@ -108,9 +108,9 @@ async function listActivityLogs(query = {}, user = {}, db = pool) {
   }
 
   // Use the verified member role, never the client-supplied team, for cross-team access.
-  const engineerTrail = user.role === 'sales_head'
-    && (SALES_TEAM_ROLES.includes(memberRole) || memberRole === 'estimation_engineer');
-  const scoped = !engineerTrail && access.roles.includes(user.role) && access.scope(user, 'leads.read') !== 'ALL';
+  const crossTeamTrail = user.role === 'sales_head'
+    && (SALES_TEAM_ROLES.includes(memberRole) || memberRole === 'sales_head' || memberRole === 'estimation_engineer');
+  const scoped = !crossTeamTrail && access.roles.includes(user.role) && access.scope(user, 'leads.read') !== 'ALL';
   if (scoped) {
     const actor = addValue(user.id);
     const leadScope = access.leadFilter(user, 'l', actor);
@@ -131,14 +131,8 @@ async function listActivityLogs(query = {}, user = {}, db = pool) {
 
   if (leadId) conditions.push(`a.lead_id = ${addValue(leadId)}`);
 
-  if (teamDashboard && user.role === 'sales_head') {
-    const viewer = addValue(user.id);
-    if (!engineerTrail) conditions.push(access.salesPerformanceFilter('l', viewer));
-    conditions.push(`(u.role IS DISTINCT FROM 'sales_head' OR a.actor_user_id = ${viewer})`);
-    if (leadId) conditions.push(`(a.actor_user_id IS NOT NULL OR NOT EXISTS (
-      SELECT 1 FROM users head WHERE head.role = 'sales_head' AND head.id <> ${viewer}
-        AND LOWER(TRIM(CONCAT_WS(' ', head.first_name, head.last_name))) = LOWER(TRIM(a.actor_name))
-    ))`);
+  if (teamDashboard && user.role === 'sales_head' && !crossTeamTrail) {
+    conditions.push(access.salesPerformanceFilter('l', addValue(user.id)));
   }
 
   const search = String(query.q || '').trim().slice(0, 200);

@@ -46,12 +46,7 @@ for (const role of ['admin', 'estimation_head', 'estimation_manager', 'sales_hea
     for (const call of activityQueries) {
       assert.match(call.sql, /a\.lead_id = \$1/);
       assert.doesNotMatch(call.sql, /activity_type IN|u\.role =/);
-      if (role === 'sales_head') {
-        assert.match(call.sql, /u\.role IS DISTINCT FROM 'sales_head' OR a\.actor_user_id = \$2/);
-        assert.deepEqual(call.values.slice(0, 2), [22, 3]);
-      } else {
-        assert.doesNotMatch(call.sql, /a\.actor_user_id =/);
-      }
+      assert.doesNotMatch(call.sql, /a\.actor_user_id =|IS DISTINCT FROM 'sales_head'/);
       assert.equal(call.values[0], 22);
     }
   });

@@ -322,8 +322,8 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   assert.ok(!('contact_person_email' in estimationDetails || 'po_sales_data' in estimationDetails || 'quotation_total' in estimationDetails));
   const project = await api(2,trail+'&lead_id=1');
   assert.ok(project.items.some(row => row.content === 'Visible estimate'));
-  assert.ok(!project.items.some(row => row.content === 'Other head activity'));
-  await api(2,'/logs?scope=team_dashboard&team=sales&actor_id=6',403);
+  assert.ok(project.items.some(row => row.content === 'Other head activity'));
+  await api(2,'/logs?scope=team_dashboard&team=sales&actor_id=6&lead_id=4',403);
   // A Sales Head with ALL and one with TEAM see the same sales enquiry and history.
   await pool.query(`UPDATE users SET is_active=TRUE WHERE id=3;
     UPDATE estimation_requests SET sales_owner_id=3, sales_owner_name='Employee3',
@@ -333,6 +333,10 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
            (4,'Legacy head note',NULL,'Employee2'), (4,'Second head note',6,'Employee6')`);
   const sellerTrail = '/logs?scope=team_dashboard&team=sales&actor_id=3';
   for (const viewer of [2,6]) {
+    const peer = viewer === 2 ? 6 : 2;
+    const peerHistory = await api(viewer,'/logs?scope=team_dashboard&team=sales&actor_id='+peer);
+    assert.ok(peerHistory.items.some(item => item.content === (peer === 6 ? 'Second head note' : 'Private head note')));
+    assert.ok(peerHistory.items.every(item => Number(item.actor_user_id) === peer));
     const dashboard = await api(viewer,'/estimation?performance=1');
     const enquiry = dashboard.requests.find(row => row.lead_id === 4)
       || dashboard.additionalPerformance.find(row => row.sales_owner_id == 3).sales_details;
@@ -343,16 +347,16 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
     assert.ok(engineerHistory.items.every(item => Number(item.actor_user_id) === 4));
     const engineerProject = await api(viewer,trail+'&lead_id=4');
     assert.ok(engineerProject.items.some(item => item.content === 'Outside estimate'));
-    assert.ok(!engineerProject.items.some(item => item.content === (viewer === 6 ? 'Private head note' : 'Second head note')));
-    if (viewer === 6) assert.ok(!engineerProject.items.some(item => item.content === 'Legacy head note'));
+    assert.ok(engineerProject.items.some(item => item.content === (viewer === 6 ? 'Private head note' : 'Second head note')));
+    assert.ok(engineerProject.items.some(item => item.content === 'Legacy head note'));
     await api(viewer,trail+'&lead_id=3',403);
     const history = await api(viewer,sellerTrail);
     assert.ok(history.items.some(item => item.content === 'Engineer visit'));
     assert.ok(history.items.every(item => Number(item.actor_user_id) === 3));
     const details = await api(viewer,sellerTrail+'&lead_id=4');
     assert.ok(details.items.some(item => item.content === 'Engineer visit'));
-    assert.ok(!details.items.some(item => item.content === (viewer === 6 ? 'Private head note' : 'Second head note')));
-    if (viewer === 6) assert.ok(!details.items.some(item => item.content === 'Legacy head note'));
+    assert.ok(details.items.some(item => item.content === (viewer === 6 ? 'Private head note' : 'Second head note')));
+    assert.ok(details.items.some(item => item.content === 'Legacy head note'));
     await api(viewer,sellerTrail+'&lead_id=1',403);
   }
   const standalone = (await pool.query(`INSERT INTO leads(company_name,contact_person_name,contact_person_email,contact_person_phone,enquiry_date,lead_status,sales_owner_id,assigned_to,customer_id)
@@ -365,7 +369,7 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   assert.ok(!restricted.requests.some(row => row.lead_id === 4));
   assert.ok(!(await api(6,'/estimation')).some(row => row.lead_id === 4));
   assert.ok(!(await api(6,'/logs')).items.some(item => item.content === 'Engineer visit'));
-  await api(6,'/logs?scope=team_dashboard&team=sales&actor_id=2',403);
+  await api(6,'/logs?scope=team_dashboard&team=estimation&actor_id=2',403);
   await api(6,'/logs?scope=team_dashboard&team=sales&actor_id=4',403);
   const sheet = (await pool.query(`INSERT INTO po_closure_sheets(estimation_request_id,lead_id,status)
     VALUES($1,1,'submitted_to_estimation') RETURNING id`, [request.id])).rows[0];
