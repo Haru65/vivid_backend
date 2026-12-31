@@ -272,7 +272,7 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   const teamRequest = await api(5,url);
   assert.equal(teamRequest.can_view_frontsheet,true);
   assert.equal(teamRequest.can_view_reports,true);
-  // Performance is cross-team, but private enquiry details still follow lead permissions.
+  // Cross-team sales details are only available in the dashboard projection.
   await grant('user/2', { 'leads.read': 'ALL' });
   await pool.query(`INSERT INTO estimation_requests(lead_id,requested_by_name,assigned_engineer_id)
     VALUES(4,'Other team',4);
@@ -306,6 +306,37 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   assert.ok(project.items.some(row => row.content === 'Visible estimate'));
   assert.ok(!project.items.some(row => row.content === 'Other head activity'));
   await api(2,'/logs?scope=team_dashboard&team=sales&actor_id=6',403);
+  // A Sales Head with ALL and one with TEAM see the same sales enquiry and history.
+  await pool.query(`UPDATE users SET is_active=TRUE WHERE id=3;
+    UPDATE estimation_requests SET sales_owner_id=3, sales_owner_name='Employee3',
+      project_name='Shared project' WHERE lead_id=4;
+    INSERT INTO lead_activities(lead_id,content,actor_user_id,actor_name)
+    VALUES (4,'Engineer visit',3,'Employee3'), (4,'Private head note',2,'Employee2'),
+           (4,'Legacy head note',NULL,'Employee2'), (4,'Second head note',6,'Employee6')`);
+  const sellerTrail = '/logs?scope=team_dashboard&team=sales&actor_id=3';
+  for (const viewer of [2,6]) {
+    const dashboard = await api(viewer,'/estimation?performance=1');
+    const enquiry = dashboard.requests.find(row => row.lead_id === 4)
+      || dashboard.additionalPerformance.find(row => row.sales_owner_id == 3).sales_details;
+    assert.equal(enquiry.project_name, 'Shared project');
+    assert.equal(enquiry.lead_id, 4);
+    const history = await api(viewer,sellerTrail);
+    assert.ok(history.items.some(item => item.content === 'Engineer visit'));
+    assert.ok(history.items.every(item => Number(item.actor_user_id) === 3));
+    const details = await api(viewer,sellerTrail+'&lead_id=4');
+    assert.ok(details.items.some(item => item.content === 'Engineer visit'));
+    assert.ok(!details.items.some(item => item.content === (viewer === 6 ? 'Private head note' : 'Second head note')));
+    if (viewer === 6) assert.ok(!details.items.some(item => item.content === 'Legacy head note'));
+    await api(viewer,sellerTrail+'&lead_id=1',403);
+  }
+  const restricted = await api(6,'/estimation?performance=1');
+  const salesDetails = restricted.additionalPerformance.find(row => row.sales_owner_id == 3).sales_details;
+  assert.ok(!('contact_person_email' in salesDetails || 'po_sales_data' in salesDetails));
+  assert.ok(!restricted.requests.some(row => row.lead_id === 4));
+  assert.ok(!(await api(6,'/estimation')).some(row => row.lead_id === 4));
+  assert.ok(!(await api(6,'/logs')).items.some(item => item.content === 'Engineer visit'));
+  await api(6,'/logs?scope=team_dashboard&team=sales&actor_id=2',403);
+  await api(6,'/logs?scope=team_dashboard&team=sales&actor_id=4',403);
   const sheet = (await pool.query(`INSERT INTO po_closure_sheets(estimation_request_id,lead_id,status)
     VALUES($1,1,'submitted_to_estimation') RETURNING id`, [request.id])).rows[0];
   await pool.query("UPDATE estimation_requests SET po_closure_sheet_id=$1,status='po_submitted_to_estimation' WHERE id=$2", [sheet.id, request.id]);

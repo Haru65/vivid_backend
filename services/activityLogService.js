@@ -52,7 +52,7 @@ async function authorizeTeamTrail(query, user, actorId, leadId, db) {
   const teamRoles = team === 'sales' ? [...SALES_TEAM_ROLES, 'sales_head']
     : team === 'estimation' ? ['estimation_head', 'estimation_manager', 'estimation_engineer'] : [];
   if (!teamRoles.includes(member.role)) throw activityError('This member does not belong to the selected team.');
-  if (!leadId) return;
+  if (!leadId) return team;
 
   const requests = await db.query('SELECT * FROM estimation_requests WHERE lead_id = $1', [leadId]);
   const sameId = (value) => value != null && String(value) === String(member.id);
@@ -64,10 +64,12 @@ async function authorizeTeamTrail(query, user, actorId, leadId, db) {
       const id = head ? request.estimation_head_id : request.assigned_engineer_id;
       return id ? sameId(id) : sameName(head ? request.estimation_head_name : request.assigned_engineer_name);
     }
-    return [request.sales_owner_id, request.requested_by_user_id, request.sales_head_id].some(sameId)
-      || [request.sales_owner_name, request.requested_by_name].some(sameName);
+    return (request.sales_owner_id ? sameId(request.sales_owner_id) : sameName(request.sales_owner_name))
+      || (request.requested_by_user_id ? sameId(request.requested_by_user_id) : sameName(request.requested_by_name))
+      || (member.role === 'sales_head' && sameId(request.sales_head_id));
   });
   if (!belongsToMember) throw activityError('This project is not assigned to the selected team member.');
+  return team;
 }
 
 async function listActivityLogs(query = {}, user = {}, db = pool) {
@@ -81,16 +83,6 @@ async function listActivityLogs(query = {}, user = {}, db = pool) {
     return `$${values.length}`;
   };
 
-  const scoped = access.roles.includes(user.role) && access.scope(user, 'leads.read') !== 'ALL';
-  if (scoped) {
-    const actor = addValue(user.id);
-    const leadScope = access.leadFilter(user, 'l', actor);
-    const creatorScope = access.ownerFilter(user, 'leads.read', 'a.actor_user_id', actor);
-    conditions.push(`${actor}::bigint IS NOT NULL AND (
-      (a.lead_id IS NOT NULL AND ${leadScope})
-      OR (a.lead_id IS NULL AND a.activity_type = 'customer_created' AND ${creatorScope})
-    )`);
-  }
   const actorIdText = String(query.actor_id || '').trim();
   const actorId = /^\d+$/.test(actorIdText) && Number.isSafeInteger(Number(actorIdText)) ? Number(actorIdText) : 0;
   const leadIdText = String(query.lead_id || '').trim();
@@ -100,9 +92,23 @@ async function listActivityLogs(query = {}, user = {}, db = pool) {
   if (user.role === 'estimation_manager' && !teamDashboard) {
     throw activityError('Estimation Managers can view activity through the team dashboard only.');
   }
+  let authorizedTeam;
   if (teamDashboard) {
     if (leadIdText && !leadId) throw activityError('Select a valid project.', 400);
-    await authorizeTeamTrail(query, user, actorId, leadId, db);
+    authorizedTeam = await authorizeTeamTrail(query, user, actorId, leadId, db);
+  }
+
+  // Only a verified sales member or their assigned project gets cross-team access.
+  const salesDashboard = user.role === 'sales_head' && authorizedTeam === 'sales';
+  const scoped = !salesDashboard && access.roles.includes(user.role) && access.scope(user, 'leads.read') !== 'ALL';
+  if (scoped) {
+    const actor = addValue(user.id);
+    const leadScope = access.leadFilter(user, 'l', actor);
+    const creatorScope = access.ownerFilter(user, 'leads.read', 'a.actor_user_id', actor);
+    conditions.push(`${actor}::bigint IS NOT NULL AND (
+      (a.lead_id IS NOT NULL AND ${leadScope})
+      OR (a.lead_id IS NULL AND a.activity_type = 'customer_created' AND ${creatorScope})
+    )`);
   }
 
   // The general Estimation Head log remains approval-only. The dashboard may
@@ -117,8 +123,12 @@ async function listActivityLogs(query = {}, user = {}, db = pool) {
 
   if (teamDashboard && user.role === 'sales_head') {
     const viewer = addValue(user.id);
-    conditions.push(access.salesPerformanceFilter('l', viewer));
+    if (!salesDashboard) conditions.push(access.salesPerformanceFilter('l', viewer));
     conditions.push(`(u.role IS DISTINCT FROM 'sales_head' OR a.actor_user_id = ${viewer})`);
+    if (leadId) conditions.push(`(a.actor_user_id IS NOT NULL OR NOT EXISTS (
+      SELECT 1 FROM users head WHERE head.role = 'sales_head' AND head.id <> ${viewer}
+        AND LOWER(TRIM(CONCAT_WS(' ', head.first_name, head.last_name))) = LOWER(TRIM(a.actor_name))
+    ))`);
   }
 
   const search = String(query.q || '').trim().slice(0, 200);

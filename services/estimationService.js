@@ -311,15 +311,32 @@ async function listEstimationRequests(user) {
   return fillMissingAssignmentNames(result.rows.map((request) => scopeRequestForPoAccess(request, user)));
 }
 
-// Supplement the matrix without granting access to other teams' lead records.
+// Return only the sales dashboard columns for cross-team enquiries linked to sales staff.
 async function listAdditionalPerformance(user) {
   if (user.role !== 'sales_head') throw access.denied();
   if (access.scope(user, 'leads.read') === 'ALL') return [];
   const result = await pool.query(
     `SELECT DISTINCT ON (er.lead_id)
        er.status, er.submitted_at, er.assigned_engineer_id, er.assigned_engineer_name,
-       er.sales_owner_id, er.sales_owner_name, er.requested_by_user_id, er.requested_by_name
+       er.sales_owner_id, er.sales_owner_name, er.requested_by_user_id, er.requested_by_name,
+       CASE WHEN EXISTS (
+         SELECT 1 FROM users seller
+         WHERE seller.role IN ('sales_engineer','salesperson','presales') AND (
+           seller.id IN (er.sales_owner_id, er.requested_by_user_id)
+           OR (er.sales_owner_id IS NULL AND LOWER(TRIM(er.sales_owner_name)) = LOWER(TRIM(CONCAT_WS(' ',seller.first_name,seller.last_name))))
+           OR (er.requested_by_user_id IS NULL AND LOWER(TRIM(er.requested_by_name)) = LOWER(TRIM(CONCAT_WS(' ',seller.first_name,seller.last_name))))
+         )
+       ) THEN jsonb_build_object(
+         'id', er.id, 'lead_id', er.lead_id, 'company_name', l.company_name,
+         'project_name', COALESCE(er.project_name, l.project_name), 'enquiry_product', er.enquiry_product,
+         'enquiry_state', l.enquiry_state, 'updated_at', er.updated_at, 'sales_priority_order', er.sales_priority_order,
+         'quotation_id', er.quotation_id, 'uploaded_quote_id', equ.id,
+         'quotation_number', COALESCE(REGEXP_REPLACE(q.quotation_number, '-R[0-9]+$', '', 'i'), equ.quotation_number),
+         'quotation_total', COALESCE(q.total_amount, equ.quote_value)
+       ) END AS sales_details
      FROM estimation_requests er JOIN leads l ON l.id = er.lead_id
+     LEFT JOIN quotations q ON q.id = er.quotation_id
+     LEFT JOIN estimation_quote_uploads equ ON equ.estimation_request_id = er.id
      WHERE $1::bigint IS NOT NULL AND LEFT(er.status, 3) <> 'po_'
        AND NOT COALESCE(${access.leadFilter(user, 'l', '$1')}, FALSE)
      ORDER BY er.lead_id, er.updated_at DESC, er.id DESC`,
