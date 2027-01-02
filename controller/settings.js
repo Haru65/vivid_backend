@@ -22,8 +22,13 @@ const DEAL_PRODUCTS = [
 
 const DASHBOARD_ROLES = ['admin', 'sales_head', 'salesperson', 'sales_engineer', 'presales', 'estimation_head', 'estimation_manager', 'estimation_engineer', 'erp'];
 const DASHBOARD_WIDGETS = ['executive_metrics', 'sales_funnel', 'monthly_trend', 'project_health', 'engineer_performance', 'lead_reminders', 'pipeline_health'];
+const ADMIN_WIDGETS = [
+  'md_sales_team_comparison', 'md_pipeline_by_stage', 'md_monthly_orders_target',
+  'md_live_deals', 'md_estimation_performance', 'md_loss_analysis', 'md_sales_distribution',
+  'md_outcome_summary',
+];
 const DEFAULT_DASHBOARD_WIDGETS = {
-  admin: ['executive_metrics', 'sales_funnel', 'monthly_trend', 'lead_reminders', 'project_health', 'engineer_performance'],
+  admin: [...ADMIN_WIDGETS.slice(0, -1), 'executive_metrics', 'sales_funnel', 'monthly_trend', 'lead_reminders', 'project_health', 'engineer_performance'],
   sales_head: ['executive_metrics', 'sales_funnel', 'monthly_trend', 'lead_reminders', 'engineer_performance'],
   salesperson: ['executive_metrics', 'lead_reminders', 'pipeline_health'],
   sales_engineer: ['executive_metrics', 'lead_reminders', 'pipeline_health'],
@@ -162,7 +167,7 @@ function normalizeDashboardWidgets(value = {}) {
   return Object.fromEntries(DASHBOARD_ROLES.map((role) => {
     if (!Array.isArray(source[role])) return [role, [...DEFAULT_DASHBOARD_WIDGETS[role]]];
     const selected = [...new Set(source[role].map((item) => String(item || '').trim()))]
-      .filter((item) => DASHBOARD_WIDGETS.includes(item));
+      .filter((item) => DASHBOARD_WIDGETS.includes(item) || (role === 'admin' && ADMIN_WIDGETS.includes(item)));
     return [role, selected];
   }));
 }
@@ -209,6 +214,17 @@ async function updateTaxSettings(data, user) {
   return normalizeTaxSettings(result.rows[0].value);
 }
 
+// Older installations have an explicit Admin list with only the original widgets.
+// Record the new format on save so a deliberate empty selection stays empty.
+function storedMasterSettings(value) {
+  const settings = normalizeMasterSettings(value);
+  const selected = settings.dashboard_widgets.admin;
+  if (!value?.admin_widget_version && !selected.some(key => ADMIN_WIDGETS.includes(key))) {
+    selected.push(...ADMIN_WIDGETS.slice(0, -1));
+  }
+  return settings;
+}
+
 async function getMasterSettings() {
   const defaults = normalizeMasterSettings(DEFAULT_MASTER_SETTINGS);
   await pool.query(
@@ -222,7 +238,7 @@ async function getMasterSettings() {
      FROM system_settings
      WHERE key = 'masters'`,
   );
-  return normalizeMasterSettings(result.rows[0]?.value || defaults);
+  return storedMasterSettings(result.rows[0]?.value || defaults);
 }
 
 async function updateMasterSettings(data, user) {
@@ -231,17 +247,32 @@ async function updateMasterSettings(data, user) {
   }
 
   const settings = normalizeMasterSettings(data);
-  const result = await pool.query(
-    `INSERT INTO system_settings (key, value, updated_at)
-     VALUES ('masters', $1::jsonb, CURRENT_TIMESTAMP)
-     ON CONFLICT (key)
-     DO UPDATE SET value = EXCLUDED.value,
-                   updated_at = CURRENT_TIMESTAMP
-     RETURNING value`,
-    [JSON.stringify(settings)],
-  );
-
-  return normalizeMasterSettings(result.rows[0].value);
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const prior = await db.query("SELECT value FROM system_settings WHERE key='masters' FOR UPDATE");
+    const previous = prior.rows[0]?.value || {};
+    const before = storedMasterSettings(previous).dashboard_widgets.admin;
+    // A personal hide applies only until that widget is enabled again in Masters.
+    const revisions = {};
+    for (const key of ADMIN_WIDGETS) {
+      const added = !before.includes(key) && settings.dashboard_widgets.admin.includes(key);
+      revisions[key] = (previous.admin_widget_revisions?.[key] ?? 0) + Number(added);
+    }
+    await db.query(
+      `INSERT INTO system_settings (key, value, updated_at)
+       VALUES ('masters', $1::jsonb, CURRENT_TIMESTAMP)
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP`,
+      [JSON.stringify({ ...settings, admin_widget_version: 1, admin_widget_revisions: revisions })],
+    );
+    await db.query('COMMIT');
+    return settings;
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  } finally {
+    db.release();
+  }
 }
 
 module.exports = {
@@ -252,4 +283,5 @@ module.exports = {
   updateTaxSettings,
   updateMasterSettings,
   normalizeMasterSettings,
+  storedMasterSettings,
 };

@@ -1828,9 +1828,10 @@ async function approvePoSheet(id, user) {
          md_decided_at = CURRENT_TIMESTAMP,
          md_decision_comments = NULL,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $3 RETURNING *`,
+     WHERE id = $3 AND status = 'submitted_to_head' AND md_approval_status = 'pending' RETURNING *`,
     [user?.id || null, actorName(user), request.po_closure_sheet_id],
   );
+  if (!result.rowCount) throw appError('This approval is no longer pending.', 409);
   await pool.query(`UPDATE estimation_requests SET status = 'po_submitted_to_estimation', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [id]);
   if (request.estimation_head_id) await notifyUserId(request.estimation_head_id, { title: 'Frontsheet approved', body: `${actorName(user)} approved the Frontsheet. It is ready for finalization.`, category: 'po', link_type: 'estimation_request', link_id: id });
   else await notifyRole('estimation_head', { title: 'Frontsheet approved', body: `${actorName(user)} approved the Frontsheet. It is ready for finalization.`, category: 'po', link_type: 'estimation_request', link_id: id });
@@ -2117,9 +2118,6 @@ async function buildPoFrontSheetPdf(request, sheet, options = {}) {
       if (field.type === 'percent') return poPercent(value);
       return value;
     };
-    band('PROJECT COMMERCIAL CLOSURE - FRONT SHEET', 22, white, 10);
-    row(['System generated', 'Sales input', 'Estimation input', 'Approval'], [133, 133, 133, 133], 16,
-      [system, salesInput, estimateInput, approval].map(fill => ({ fill, font: bold, size: 7, align: 'center' })));
     band('PROJECT & ORDER DETAILS', 19, salesBand, 8);
     for (const item of schema.filter(item => item.row <= 20)) {
       const field = item.fields[0];

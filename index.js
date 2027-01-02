@@ -71,6 +71,7 @@ app.use('/health', createHealthRouter());
 app.use('/auth', authRouter);
 app.use(authenticateToken);
 app.use(require('./services/accessControlService').loadPermissions);
+app.use('/dashboard/md', require('./routes/mdDashboard'));
 app.use('/access', require('./routes/access'));
 
 app.use('/leads', leadRouter);
