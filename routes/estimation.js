@@ -150,13 +150,13 @@ router.get('/:id/po', async (req, res) => {
 
 router.get('/:id/po/pdf', async (req, res) => {
   try {
-    const { filename, pdf } = await generatePoSheetPdf(req.params.id, currentUser(req));
+    const { filename, pdf, template } = await generatePoSheetPdf(req.params.id, currentUser(req));
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
-    res.setHeader('X-PO-Template-Version', 'neosol-v1');
+    res.setHeader('X-PO-Template-Version', template);
     res.send(Buffer.from(pdf));
   } catch (error) { handleError(res, 'Unable to generate Front sheet PDF', error); }
 });

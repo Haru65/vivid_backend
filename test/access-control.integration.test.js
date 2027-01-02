@@ -204,12 +204,20 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   await pool.query('UPDATE users SET is_active=false WHERE id=3');
   await api(3,'/leads',401);
   assert.equal((await api(2,'/leads')).length,1);
-  assert.equal((await api(2,'/tasks/assignable-users')).length,3);
+  assert.equal((await api(2,'/tasks/assignable-users')).length,4);
   assert.equal((await pool.query("SELECT * FROM access_audit WHERE entity='task_assignment'")).rowCount,1);
 
   const targets = await api(2,'/tasks/assignable-users');
-  assert.deepEqual(targets.map(person => String(person.id)).sort(), ['2','4','5']);
-  await api(2,'/tasks',403,'POST',{...visit,assigned_to_user_id:6});
+  assert.deepEqual(targets.map(person => String(person.id)).sort(), ['2','4','5','6']);
+  const assignedPeer = await api(2,'/tasks',201,'POST',{...visit,assigned_to_user_id:6});
+  assert.equal(String(assignedPeer.assigned_to_user_id),'6');
+  assert.equal((await api(6,'/tasks/'+assignedPeer.id)).view_only,false);
+  // A peer's task delegated to an engineer remains visible outside the viewer's team.
+  assert.equal((await api(6,'/tasks/1')).view_only,true);
+  assert.ok((await api(6,'/tasks')).some(row => Number(row.id) === 1 && row.view_only));
+  await api(6,'/tasks/1/status',404,'PATCH',{status:'cancelled'});
+  assert.deepEqual((await api(6,'/tasks/assignable-users')).map(row => String(row.id)), ['6']);
+  await api(6,'/tasks',403,'POST',{...visit,assigned_to_user_id:2});
   const ownVisit = await api(6,'/tasks',201,'POST',{...visit,assigned_to_user_id:6});
   assert.equal(String(ownVisit.assigned_to_user_id),'6');
   assert.equal(ownVisit.view_only,false);
@@ -399,6 +407,30 @@ test('team access through authenticated CRM routes', { skip: !process.env.ACCESS
   assert.equal((await pool.query('SELECT id FROM po_closure_sheets WHERE id=$1', [sheet.id])).rowCount, 0);
   assert.equal((await pool.query("SELECT id FROM lead_activities WHERE metadata->>'event'='frontsheet_deleted' AND actor_user_id=5")).rowCount, 1);
   await api(5, deleteUrl, 409, 'DELETE');
+  const standardQuote = (await pool.query(`INSERT INTO quotations
+    (quotation_number, lead_id, company_name, billing_name, billing_address, total_amount, gst_amount, gst_rate)
+    VALUES ('FRONT-001',1,'Company','Client','Address',983412,150012,18) RETURNING id`)).rows[0];
+  await pool.query("UPDATE estimation_requests SET quotation_id=$1, project_name='Project' WHERE id=$2", [standardQuote.id, request.id]);
+  const submitted = await api(1,url+'/po/sales',200,'POST',{
+    format_version: 2, po_number: 'PO-987', po_date: '2026-10-15', basic_value: 1,
+    drawing_percent: 10, dispatch_percent: 15, commissioning_percent: 10, balance_percent: 99,
+    transportation_scope: 'Customer Scope', transportation: '12315',
+  });
+  assert.equal(Number(submitted.sales_data.basic_value), 833400);
+  assert.equal(submitted.sales_data.balance_percent, 65);
+  assert.equal(submitted.sales_data.drawing_amount, 83340);
+  assert.equal(submitted.sales_data.transportation, '12315');
+  const finalized = await api(5, saveUrl, 200, 'POST', {
+    sales_data: submitted.sales_data, workflow_action: 'finalize',
+    estimation_data: { basic_without_margin: 625677.02, transportation_charges: 12315,
+      liaisoning: 25000, packing_charges: 75000, overhead_percent: 2, net_margin_percent: 8,
+      total_expenses: 0, net_margin_amount: 0, estimator_name: 'Engineer' },
+  });
+  assert.equal(finalized.estimation_data.total_expenses, 737992.02);
+  assert.equal(finalized.estimation_data.overhead_amount, 14759.84);
+  assert.equal(finalized.estimation_data.net_margin_amount, 66672);
+  assert.equal((await api(5,url)).po_sales_data.format_version, 2);
+  assert.equal(Buffer.from(await api(5,url+'/po/pdf')).subarray(0,5).toString(), '%PDF-');
   await grant('user/5',{'estimation.read':'NONE'});
   await api(5,url,404);
 });

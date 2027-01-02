@@ -1,3 +1,4 @@
+const { standardSales, standardEstimation } = require('./standardFrontsheet');
 const access = require('./accessControlService');
 
 const pool = require('../config/db_connection');
@@ -123,6 +124,10 @@ const SELECT_REQUEST = `
   COALESCE(q.total_amount, equ.quote_value) AS quotation_total,
   q.technical_notes_data,
   q.created_at AS quotation_created_at,
+  q.customer_po_number, q.customer_po_date::text AS customer_po_date,
+  CASE WHEN q.final_price IS NOT NULL THEN ROUND(q.final_price / (1 + COALESCE(q.gst_rate, 0) / 100.0), 2)
+       ELSE COALESCE(q.total_amount - COALESCE(q.gst_amount, 0), equ.quote_value)
+  END AS quotation_ex_gst,
   equ.id AS uploaded_quote_id,
   equ.quotation_number AS uploaded_quotation_number,
   equ.revision_number AS uploaded_revision_number,
@@ -194,7 +199,7 @@ function canReadFullFrontsheet(user) {
 
 function scopeRequestForPoAccess(request, user) {
   if (request.can_view_frontsheet === false) {
-    return Object.fromEntries(Object.entries(request).filter(([key]) => !key.startsWith('po_') && key !== 'customer_po_number'));
+    return Object.fromEntries(Object.entries(request).filter(([key]) => !key.startsWith('po_') && !['customer_po_number', 'customer_po_date', 'quotation_ex_gst'].includes(key)));
   }
   if (canReadFullFrontsheet(user)) return request;
   return {
@@ -1514,8 +1519,9 @@ async function deleteEstimationRequest(id, user) {
   }
 }
 
-function poSalesData(input) {
+function poSalesData(input, request) {
   const data = { ...jsonObject(input, 'PO sales data') };
+  if (data.format_version === 2 || request.po_sales_data?.format_version === 2) return standardSales(data, request);
   if (data.commissioning_support === 'No') data.commissioning_support_rs = '';
   // Older frontsheets stored just an amount.
   if (data.transportation_scope == null) return data;
@@ -1586,7 +1592,7 @@ async function upsertPoSheet(id, user, salesData = {}) {
     throw appError('PO can be generated only after the quotation is sent to the client.');
   }
   if (!request.quotation_id && !request.uploaded_quote_id) throw appError('Quotation is required before PO generation.');
-  const data = poSalesData(salesData);
+  const data = poSalesData(salesData, request);
   const poNumber = text(data.po_number || data.po_ref || autoPoNumber(request), 'PO number', 100, true);
   data.po_number = poNumber;
   data.po_date = data.po_date || new Date().toISOString().slice(0, 10);
@@ -1698,7 +1704,9 @@ async function savePoEstimation(id, data, user) {
 
   const payload = jsonObject(data, 'Frontsheet data');
   const values = { ...jsonObject(payload.estimation_data || payload, 'PO estimation data') };
-  const revisedSalesData = payload.sales_data ? poSalesData(payload.sales_data) : null;
+  const revisedSalesData = payload.sales_data ? poSalesData(payload.sales_data, request) : null;
+  const sales = revisedSalesData || request.po_sales_data;
+  if (sales?.format_version === 2) Object.assign(values, standardEstimation(values, sales));
   const workflowAction = payload.workflow_action === 'request_approval' ? 'request_approval' : 'finalize';
   if (values.estimator_name != null && typeof values.estimator_name !== 'string') {
     throw appError('Estimation engineer name must be text.');
@@ -1942,7 +1950,7 @@ async function buildPoFrontSheetPdf(request, sheet, options = {}) {
   const est = sheet.estimation_data || {};
   const pdfDoc = await PDFDocument.create();
   // The approved Neosol front sheet is US Letter portrait (612 x 792 pt).
-  const page = pdfDoc.addPage([612, 792]);
+  let page = pdfDoc.addPage([612, 792]);
   const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const configuredHeaderPath = options.headerImagePath || process.env.FRONT_SHEET_HEADER_PATH;
@@ -2077,6 +2085,98 @@ async function buildPoFrontSheetPdf(request, sheet, options = {}) {
     page.drawText('PROJECT COMMERCIAL CLOSURE', { x: left + 118, y: cursor - 47, size: 8, font: regular, color: black });
   }
   cursor -= 62;
+
+  if (sales.format_version === 2) {
+    const schema = require('./frontsheetRows.json');
+    const system = rgb(1, .95, .8);
+    const salesInput = rgb(.87, .92, .97);
+    const estimateInput = rgb(.99, .89, .93);
+    const approval = rgb(1, .89, .84);
+    const header = rgb(.9, .93, .97);
+    const columns = [23, 130, 159, 108, 112];
+    const heading = { font: bold, size: 7, fill: header };
+    const printRow = (values, widths, styles) => {
+      const height = Math.max(18, ...values.map((value, i) => {
+        const style = styles[i] || {};
+        const size = style.size || 7;
+        return 6 + wrap(value, style.font || regular, size, widths[i] - 4).length * (size + .7);
+      }));
+      if (cursor - height < 28) {
+        page = pdfDoc.addPage([612, 792]);
+        cursor = 760;
+        band('FRONT SHEET   /   ' + sales.po_number, 20, header, 9);
+      }
+      row(values, widths, height, styles.map(style => ({ size: 7, ...style })));
+    };
+    const format = (field, data) => {
+      if (!field) return '';
+      const value = data[field.key];
+      if (value == null || value === '') return '-';
+      if (field.type === 'date') return poDate(value);
+      if (field.type === 'amount') return poAmount(value);
+      if (field.type === 'percent') return poPercent(value);
+      return value;
+    };
+    band('PROJECT COMMERCIAL CLOSURE - FRONT SHEET', 22, white, 10);
+    row(['System generated', 'Sales input', 'Estimation input', 'Approval'], [133, 133, 133, 133], 16,
+      [system, salesInput, estimateInput, approval].map(fill => ({ fill, font: bold, size: 7, align: 'center' })));
+    band('PROJECT & ORDER DETAILS', 19, salesBand, 8);
+    for (const item of schema.filter(item => item.row <= 20)) {
+      const field = item.fields[0];
+      printRow([item.label, format(field, sales)], [205, 327], [heading, { fill: field.auto ? system : salesInput }]);
+    }
+    const sections = [
+      [24, 34, 'PAYMENT TERMS & BANK GUARANTEES', '% / Scope', 'Amount / Duration'],
+      [38, 47, 'DELIVERY, SITE SCOPE & COMMERCIAL TERMS', 'Scope / Type', 'Agreed value'],
+      [51, 61, 'ESTIMATION & COMMERCIAL SUMMARY', 'Scope / Rate', 'Amount (Rs.)'],
+      [65, 68, 'SWITCHGEAR MAKE & MATERIAL RATES', 'Reference rate', 'Actual rate'],
+    ];
+    for (const [from, to, title, scope, amount] of sections) {
+      if (from === 38 || cursor < 110) {
+        page = pdfDoc.addPage([612, 792]);
+        cursor = 760;
+        band('FRONT SHEET   /   ' + sales.po_number, 20, header, 9);
+      }
+      band(title, 20, salesBand, 8);
+      if (from === 51) printRow(['Estimation engineer', est.estimator_name || '-'], [153, 379], [heading, { fill: estimateInput }]);
+      printRow(['Sr.', 'Description', from === 65 ? 'Material / Make' : 'Guideline', scope, amount], columns, Array(5).fill(heading));
+      const data = from >= 51 ? est : sales;
+      for (const item of schema.filter(item => item.row >= from && item.row <= to)) {
+        const [first, second] = item.fields;
+        const style = field => ({ fill: !field ? white : field.auto ? system : from >= 51 ? estimateInput : salesInput });
+        if (item.row === 47) {
+          printRow([item.sr, item.label, sales.special_note || '-'], [23, 130, 379], [{}, { font: bold }, style(first)]);
+          continue;
+        }
+        const guide = item.row === 61 ? (est.finance_charges == null || est.finance_charges === ''
+          ? 'Target margin, confirm finance charges' : 'Target margin, finance charges recorded') : item.guide;
+        const cells = [item.sr, item.label, guide, item.reference || format(first, data)];
+        const styles = [{}, { font: bold }, {}, style(first)];
+        if (second) {
+          cells.push(format(second, data));
+          styles.push(style(second));
+        }
+        printRow(cells, second ? columns : [23, 130, 159, 220], styles);
+      }
+    }
+    if (cursor < 130) {
+      page = pdfDoc.addPage([612, 792]);
+      cursor = 760;
+    }
+    band('APPROVALS', 20, salesBand, 8);
+    const widths = [23, 130, 159, 108, 112];
+    printRow(['Sr.', 'Responsibility', 'Name', 'Date', 'Signature'], widths, Array(5).fill(heading));
+    const approved = sheet.md_approval_status === 'approved';
+    const approvals = [
+      ['Order finalized by', est.finalized_by || sheet.sales_submitted_by_name, sheet.order_finalized_at],
+      ['Estimation Head approval', est.hod_approval || sheet.head_approved_by_name, sheet.head_approved_at],
+      ['MD approval', approved ? sheet.md_decided_by_name : 'Mr. Sameer Attavar', approved && sheet.md_decided_at],
+    ];
+    approvals.forEach(([label, name, at], i) => printRow([String(i + 1), label, name || '-', at ? poDateTime(at) : '-',
+      at ? 'Recorded' : i === 2 && !sheet.approval_required ? 'Not requested' : 'Pending'], widths,
+      [{}, { font: bold }, { fill: approval }, { fill: approval }, { fill: approval }]));
+    return pdfDoc.save();
+  }
 
   const documentDate = poDate(sales.po_date || sheet.updated_at);
   row(
@@ -2232,6 +2332,7 @@ async function generatePoSheetPdf(id, user) {
   const sheet = await getPoSheet(id, user);
   const poNumber = sheet.sales_data?.po_number || autoPoNumber(request);
   return {
+    template: sheet.sales_data?.format_version === 2 ? 'standard-v2' : 'neosol-v1',
     filename: `Front-Sheet-${safePdfFilename(poNumber)}.pdf`,
     pdf: await buildPoFrontSheetPdf(request, sheet),
   };

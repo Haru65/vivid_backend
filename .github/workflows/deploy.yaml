@@ -57,14 +57,15 @@ jobs:
           # Trust only keys matching verified fingerprint
           : > ~/.ssh/known_hosts_deploy
 
-          while IFS= read -r hostkey; do
-            fingerprint=$(printf '%s\n' "$hostkey" |
-              ssh-keygen -lf - -E sha256 |
-              awk '{print $2}')
-
-            if [ "$fingerprint" = "$EXPECTED_FP" ]; then
-              printf '%s\n' "$hostkey" \
-                >> ~/.ssh/known_hosts_deploy
+          # Ignore banners and malformed lines. Only pin the expected ED25519 key.
+          while read -r host type key rest; do
+            [[ "$host" != '#'* && "$type" == ssh-ed25519 && -n "$key" ]] || continue
+            if ! fingerprint=$(printf '%s %s\n' "$type" "$key" |
+              ssh-keygen -E sha256 -lf - 2>/dev/null | awk '$NF == "(ED25519)" {print $2}'); then
+              continue
+            fi
+            if [[ "$fingerprint" == "$EXPECTED_FP" ]]; then
+              printf '%s %s %s\n' "$host" "$type" "$key" >> ~/.ssh/known_hosts_deploy
             fi
           done < /tmp/vps_host_keys
 
